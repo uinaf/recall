@@ -31,6 +31,37 @@ fn Provider.name(p: Provider) -> str {
     match p { .OpenCode => "opencode", .Codex => "codex" }
 }
 
+/// The history that this machine's agents keep in `places`, without the ones that do not exist.
+pub fn present(places: [Wanted]) -> Vec<Wanted> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Wanted> = []
+    for w in places { if std.sys.Fs.exists(w.root)? { out.push(w.clone()) } }
+    out
+}
+
+/// Whether a source for every one of `places` that exists is in the index.
+pub fn knows(mut s: store.Store, places: [Wanted]) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+    let roots: Set<str> = Set.new()
+    for source in s.sources()? { if source.root is .Some(root) { let _ = roots.insert(root.clone()) } }
+    for w in present(places)? { if !roots.contains(std.sys.Fs.resolve(w.root)?) { return false } }
+    true
+}
+
+/// Indexes `places`, then every source from an earlier run that they do not cover.
+pub fn refresh(mut s: store.Store, places: [Wanted], recover: bool) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
+    let out = run(mut s, present(places)?)?
+    let done: Set<str> = Set.new()
+    for o in out { let _ = done.insert(o.id.clone()) }
+    let rest: Vec<Wanted> = []
+    for source in s.sources()? {
+        if done.contains(source.id) { continue }
+        if source.root is .Some(root) {
+            rest.push(Wanted { provider: if source.provider == "codex" { .Codex } else { .OpenCode }, root: root.clone(), recover })
+        }
+    }
+    for o in run(mut s, rest)? { out.push(o.clone()) }
+    out
+}
+
 /// Indexes each source in its own update, so one bad source cannot hold back the others.
 pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
     forget(mut s, wanted)?
@@ -155,10 +186,6 @@ pub fn freshness(mut s: store.Store) -> Freshness needs { sqlite.Native, std.sys
     if oldest is .Some(ms) { .Stale(ms) } else { .Current }
 }
 
-/// An agent that keeps history on this machine in a form that recall cannot read yet.
-@derive(std.Eq, std.Show, std.Json)
-pub struct Uncovered { pub provider: str, pub path: str }
-
 const UNCOVERED: [(str, str); 6] = [
     ("claude_code", ".claude/projects"),
     ("claude_code", "Library/Application Support/Claude"),
@@ -168,11 +195,12 @@ const UNCOVERED: [(str, str); 6] = [
     ("grok_bot", "Library/Application Support/Grok Bot"),
 ]
 
-pub fn uncovered(home: str) -> Vec<Uncovered> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let out: Vec<Uncovered> = []
+/// Agents that keep history on this machine in a form that recall cannot read yet.
+pub fn uncovered(home: str) -> Vec<contract.Uncovered> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<contract.Uncovered> = []
     for (provider, path) in UNCOVERED {
         let full = "$home/$path"
-        if std.sys.Fs.exists(full)? { out.push(Uncovered { provider: provider.clone(), path: full }) }
+        if std.sys.Fs.exists(full)? { out.push(contract.Uncovered { provider: provider.clone(), path: full }) }
     }
     out
 }

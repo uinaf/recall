@@ -2,18 +2,258 @@ namespace recall
 
 const VERSION: str = "0.0.0"
 
+const USAGE: str = """
+usage: recall search --workspace DIR [--all] < keywords
+       recall read ID --workspace DIR [--reply] [--all]
+       recall doctor
+       recall index [--recover]
+       recall --version
+
+DIR is an absolute path. Search reads 1 to 12 keywords from standard input.
+--all includes prompts that no person typed. Only index writes. --recover also reads Codex threads
+whose transcript is gone, from the Codex history database. Replies are JSON on standard output.
+"""
+
+/// A failed command, as the reply that reports it.
+@derive(std.Eq, std.Show)
+pub struct Failed { pub code: contract.Code, pub next: Option<str> = .None }
+
 fn version_line(sqlite_version: str) -> str {
     "recall $VERSION (sqlite $sqlite_version)\n"
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
         provide { sqlite.Native } { std.sys.Stdio.write_out(version_line(sqlite.version()))? }
         return 0
     }
-    std.sys.Stdio.eprintln("usage: recall --version")
-    2
+    if args.len() == 1 && args[0] == "--help" {
+        std.sys.Stdio.write_out(USAGE.trim_start())?
+        return 0
+    }
+    let status: u8 = 0
+    let reply = provide { sqlite.Native } { answer(args)? } catch {
+        Failed { code, next } => {
+            if code == .InvalidInput { std.sys.Stdio.eprintln(USAGE.trim()) }
+            status = code.exit()
+            std.json.encode(contract.ErrorReply { error: contract.Problem { code, next } })
+        }
+    }
+    std.sys.Stdio.write_out("$reply\n")?
+    status
+}
+
+fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Failed } {
+    if args.is_empty() { fail Failed { code: .InvalidInput } }
+    if args[0] == "index" {
+        let recover = args.len() == 2 && args[1] == "--recover"
+        if args.len() != 1 && !recover { fail Failed { code: .InvalidInput } }
+        return build(recover)?
+    }
+    let request = parse(args[1..])?
+    match args[0] {
+        "search" => {
+            if request.id is .Some(_) || request.reply { fail Failed { code: .InvalidInput } }
+            search(scope_of(request)?, keywords()?)?
+        }
+        "read" => {
+            let .Some(id) = request.id else { fail Failed { code: .InvalidInput } }
+            read(scope_of(request)?, id, request.reply)?
+        }
+        "doctor" => {
+            if args.len() != 1 { fail Failed { code: .InvalidInput } }
+            doctor()?
+        }
+        _ => fail Failed { code: .InvalidInput },
+    }
+}
+
+@derive(std.Eq, std.Show)
+struct Request { id: Option<str> = .None, workspace: Option<str> = .None, all: bool = false, reply: bool = false }
+
+fn parse(args: [str]) -> Request fails { Failed } {
+    let out = Request {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--all" { out.all = true; continue }
+        if arg == "--reply" { out.reply = true; continue }
+        if arg == "--workspace" && i < args.len() && out.workspace is .None {
+            out.workspace = .Some(args[i].clone())
+            i += 1
+            continue
+        }
+        if arg.starts_with("-") || arg.is_empty() || out.id is .Some(_) { fail Failed { code: .InvalidInput } }
+        out.id = .Some(arg)
+    }
+    out
+}
+
+/// Agents record the folder as they saw it, so both the given and the resolved path count.
+fn scope_of(request: Request) -> query.Scope needs { std.sys.Fs } fails { Failed } {
+    let .Some(given) = request.workspace else { fail Failed { code: .InvalidInput } }
+    let path = given.clone()
+    while path.len() > 1 && path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    if !path.starts_with("/") || path == "/" || path.contains("\0") { fail Failed { code: .InvalidInput } }
+    let below = path[1..].clone()
+    for part in below.split("/") {
+        if part.is_empty() || part == "." || part == ".." { fail Failed { code: .InvalidInput } }
+    }
+    let resolved = std.sys.Fs.resolve(path) ?? path.clone()
+    if resolved == "/" { fail Failed { code: .InvalidInput } }
+    query.Scope { workspaces: (path, resolved), all: request.all }
+}
+
+const MAX_INPUT: u64 = 4096
+
+fn keywords() -> str needs { std.sys.Stdio } fails { Failed } {
+    if std.sys.Stdio.is_tty(0) { fail Failed { code: .InvalidInput } }
+    let input = std.bytes.Bytes.with_capacity(MAX_INPUT)
+    loop {
+        let got = std.sys.Stdio.read_in_max(mut input, MAX_INPUT + 1 - input.len()) catch {
+            std.sys.IoError { .. } => fail Failed { code: .InvalidInput },
+        }
+        if got == 0 { break }
+        if input.len() > MAX_INPUT { fail Failed { code: .InvalidInput } }
+    }
+    std.text.from_utf8_slice(input) catch { std.Malformed { .. } => fail Failed { code: .InvalidInput } }
+}
+
+fn data_dir() -> str needs { std.sys.Env } fails { Failed } {
+    if std.sys.Env.var("RECALL_HOME") is .Some(dir) && dir.starts_with("/") { return dir }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && dir.starts_with("/") { return "$dir/recall" }
+    "${home()?}/.local/share/recall"
+}
+
+fn home() -> str needs { std.sys.Env } fails { Failed } {
+    if std.sys.Env.var("HOME") is .Some(dir) && dir.starts_with("/") { return dir }
+    fail Failed { code: .Internal }
+}
+
+/// Where each agent keeps its history by default.
+fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails { Failed } {
+    let base = home()?
+    let data = "$base/.local/share"
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && dir.starts_with("/") { data = dir }
+    let codex = "$base/.codex"
+    if std.sys.Env.var("CODEX_HOME") is .Some(dir) && dir.starts_with("/") { codex = dir }
+    [
+        index.Wanted { provider: .OpenCode, root: "$data/opencode/opencode.db" },
+        index.Wanted { provider: .Codex, root: codex, recover },
+    ]
+}
+
+/// Updates the index and reports its state the way `doctor` does.
+fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Failed } {
+    let dir = data_dir()?
+    let from = places(recover)?
+    let why = ""
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        let s = store.Store.create("$dir/index.db")?
+        defer s.close()
+        for o in index.refresh(mut s, from, recover)? {
+            std.sys.Stdio.eprintln("${o.id}: ${o.scan.changed} changed, ${o.scan.unchanged} unchanged, ${o.scan.lost} lost, ${o.scan.gaps.len()} gaps")
+        }
+    } catch {
+        sqlite.Error { code, .. } => { why = "SQLite error $code" }
+        store.Problem.NotRecall => { why = "another program owns $dir/index.db" }
+        store.Problem.NewerSchema => { why = "a newer recall wrote this index" }
+        store.Problem.Missing | store.Problem.Collision | store.Problem.Corrupt => { why = "the index is damaged" }
+        std.sys.IoError { .. } => { why = "cannot read or write a file" }
+        std.os.Errno { .. } => { why = "the system has no random numbers" }
+    }
+    if !why.is_empty() {
+        std.sys.Stdio.eprintln("index failed: $why")
+        fail Failed { code: .Internal, next: .Some("recall doctor") }
+    }
+    doctor()?
+}
+
+fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }
+
+fn open_index() -> store.Store needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+    store.Store.open("${data_dir()?}/index.db") catch {
+        std.sys.IoError { .. } => fail Failed { code: .Internal },
+        _ => fail incomplete(),
+    }
+}
+
+/// Refuses an index with a source that was never read. Otherwise, the time to report with the results.
+fn snapshot(mut s: store.Store) -> Option<str> needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+    let known = index.knows(mut s, places(false)?) catch { _ => fail incomplete() }
+    if !known { fail incomplete() }
+    match index.freshness(mut s) catch { _ => fail incomplete() } {
+        .Current => .None,
+        .Stale(ms) => .Some(query.date(ms)),
+        .Incomplete => fail incomplete(),
+    }
+}
+
+fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+    let s = open_index()?
+    defer s.close()
+    let at = snapshot(mut s)?
+    let results = query.search(mut s, within, keywords) catch {
+        query.Miss.BadKeywords => fail Failed { code: .InvalidInput },
+        _ => fail Failed { code: .Internal },
+    }
+    std.json.encode(contract.SearchReply { results, snapshot: at })
+}
+
+fn read(within: query.Scope, id: str, reply: bool) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+    let s = open_index()?
+    defer s.close()
+    let out = contract.ReadReply { id: id.clone(), snapshot: snapshot(mut s)? }
+    let found = query.read(mut s, within, id, reply) catch {
+        query.Miss.Unavailable => fail Failed { code: .Unavailable },
+        query.Miss.NoReply => fail Failed { code: .NoReply },
+        _ => fail Failed { code: .Internal },
+    }
+    match found {
+        .Withheld => { out.withheld = .Some(true) }
+        .Shown { text, truncated } => {
+            out.excerpt = .Some(text.clone())
+            if truncated { out.truncated = .Some(true) }
+        }
+    }
+    std.json.encode(out)
+}
+
+fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+    let out = contract.DoctorReply {
+        index: .Missing, sources: [], uncovered: index.uncovered(home()?) ?? [], next: .Some("recall index"),
+    }
+    let path = "${data_dir()?}/index.db"
+    let s = store.Store.open(path) catch {
+        store.Problem.Missing => return std.json.encode(out),
+        sqlite.Error { .. } | std.sys.IoError { .. } | store.Problem.NotRecall | store.Problem.NewerSchema | store.Problem.Corrupt | store.Problem.Collision => {
+            out.index = .Unusable
+            out.next = .None
+            return std.json.encode(out)
+        }
+    }
+    defer s.close()
+    let from = places(false)?
+    try {
+        out.index = match index.freshness(mut s)? { .Current => .Current, .Stale(_) => .Stale, .Incomplete => .Incomplete }
+        if !index.knows(mut s, from)? { out.index = .Incomplete }
+        for source in s.sources()? { out.sources.push(status(source)?) }
+    } catch { _ => fail Failed { code: .Internal } }
+    if out.index == .Current { out.next = .None }
+    std.json.encode(out)
+}
+
+fn status(source: store.Source) -> contract.SourceStatus fails { std.json.Bad } {
+    let gaps = std.json.decode<Vec<contract.SourceGap>>(source.gaps)?
+    let count = gaps.len()
+    if count > contract.MAX_GAPS { gaps.truncate(contract.MAX_GAPS) }
+    contract.SourceStatus {
+        id: source.id.clone(), provider: source.provider.clone(), root: source.root.clone(), complete: source.complete(),
+        read: match source.read_ms { .Some(ms) => .Some(query.date(ms)), .None => .None }, gap_count: count, gaps,
+    }
 }
 
 test "names the program and the SQLite it embeds" {

@@ -204,6 +204,25 @@ test "a corrected path leaves nothing behind" {
     }
 }
 
+test "refreshes known sources and notices new ones" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let places = both("$opencode-later", codex)
+            assert refresh(mut s, places, false)?.len() == 1
+            assert knows(mut s, places)?
+            std.sys.Fs.rename(opencode, "$opencode-later")?
+            assert !knows(mut s, places)?
+            assert refresh(mut s, places, false)?.len() == 2
+            assert knows(mut s, places)?
+            std.sys.Fs.rename("$opencode-later", opencode)?
+            let found = refresh(mut s, places, false)?
+            assert found.len() == 2
+            assert found[1].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
+            assert s.sources()?.len() == 2
+        }?
+    }
+}
+
 test "history that moved while unreadable keeps its identity" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, _codex =>
@@ -226,7 +245,7 @@ test "names agents whose history cannot be read yet" {
         with_sources() { mut _s, _opencode, codex =>
             assert uncovered(codex)? == []
             std.sys.Fs.make_dir_all("$codex/.claude/projects")?
-            assert uncovered(codex)? == [Uncovered { provider: "claude_code", path: "$codex/.claude/projects" }]
+            assert uncovered(codex)? == [contract.Uncovered { provider: "claude_code", path: "$codex/.claude/projects" }]
         }?
     }
 }

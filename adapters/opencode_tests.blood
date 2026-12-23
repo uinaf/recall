@@ -56,8 +56,8 @@ test "separates typed prompts from injected text" {
                 "ses_root/root/assistant/original/Inline answer \u{fffd}",
                 "ses_root/root/assistant/original/Yes.\n\nUse SQLite.",
                 "ses_root/root/system/synthetic/Earlier work",
+                "ses_root/root/system/synthetic/Injected reminder",
                 "ses_root/root/user/original/Keep the index local?",
-                "ses_root/root/user/synthetic/Injected reminder",
                 "ses_root/root/user/synthetic/Scheduled check",
                 "ses_side/root/user/original/Review the store",
             ]
@@ -142,7 +142,7 @@ test "one unreadable session keeps its content and does not stop the others" {
             change(source, "UPDATE session_message SET data = '{\"text\":7}', time_updated = 999 WHERE id = 'msg_9'; UPDATE session_message SET data = '{\"summary\":\"Newer work\"}', time_updated = 999 WHERE id = 'msg_7'")?
             let want = Scan { changed: 1, gaps: [Gap { session: "ses_side", reason: .Malformed }] }
             assert scan(mut s, source)? == want
-            assert rows(mut s)?[2] == "ses_root/root/system/synthetic/Newer work"
+            assert rows(mut s)?[3] == "ses_root/root/system/synthetic/Newer work"
             assert rows(mut s)?[6] == "ses_side/root/user/original/Review the store"
             assert scan(mut s, source)? == Scan { unchanged: 1, gaps: want.gaps.clone() }
             change(source, "UPDATE session_message SET data = '{\"text\":\"Fine\"}', seq = -1 WHERE id = 'msg_9'")?

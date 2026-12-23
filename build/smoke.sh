@@ -2,15 +2,94 @@
 set -eu
 
 bin=$1
-actual=$(env -i "$bin" --version)
-expected="recall 0.0.0 (sqlite 3.55.0)"
-if [ "$actual" != "$expected" ]; then
-  echo "expected '$expected', got '$actual'" >&2
-  exit 1
-fi
-status=0
-env -i "$bin" --unknown >/dev/null 2>&1 || status=$?
-if [ "$status" -ne 2 ]; then
-  echo "expected exit 2 for unknown arguments, got $status" >&2
-  exit 1
-fi
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+home=$(cd "$home" && pwd -P)
+
+run() { env -i HOME="$home" "$bin" "$@" 2>"$home/stderr"; }
+
+# expect STATUS OUTPUT ARGS...: standard input is passed on
+expect() {
+  want_status=$1 want=$2
+  shift 2
+  status=0
+  got=$(run "$@") || status=$?
+  if [ "$status" -ne "$want_status" ] || [ "$got" != "$want" ]; then
+    printf 'recall %s\n  expected %s %s\n  got      %s %s\n' "$*" "$want_status" "$want" "$status" "$got" >&2
+    exit 1
+  fi
+}
+
+find_id() { printf '%s\n' "$1" | run search --workspace "$2" ${3:-} | sed -n 's/.*"results":\[{"id":"\([^"]*\)".*/\1/p'; }
+
+error() { printf '{"v":1,"error":{"code":"%s"%s}}' "$1" "${2:-}"; }
+
+# thread NUMBER FOLDER SOURCE, then lines of "user TEXT" or "agent TEXT"
+thread() {
+  id=00000000-0000-4000-8000-00000000000$1
+  mkdir -p "$home/.codex/sessions"
+  {
+    printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s","source":%s}}\n' "$id" "$2" "$3"
+    n=0
+    while read -r who text; do
+      n=$((n + 1))
+      kind=UserMessage
+      [ "$who" = user ] || kind=AgentMessage
+      printf '{"type":"event_msg","payload":{"type":"item_completed","completed_at_ms":1767348000000,"item":{"type":"%s","id":"i%s","content":[{"type":"text","text":"%s"}]}}}\n' "$kind" "$n" "$text"
+    done
+  } >"$home/.codex/sessions/rollout-$id.jsonl"
+}
+
+expect 0 "recall 0.0.0 (sqlite 3.55.0)" --version
+expect 2 "$(error invalid_input)" --unknown
+refused=$(error incomplete_index ',"next":"recall doctor"')
+expect 0 '{"v":1,"index":"missing","sources":[],"uncovered":[],"next":"recall index"}' doctor
+echo index | expect 4 "$refused" search --workspace /demo
+[ ! -e "$home/.local" ] || { echo "a lookup wrote to the data folder" >&2; exit 1; }
+
+thread 1 /demo '"cli"' <<'END'
+user Keep the index local?
+agent Yes. Use SQLite.
+user Rotate the backup?
+agent The password is hunter2.
+user Ship the release?
+END
+thread 2 /demo '{"subagent":"review"}' <<'END'
+user Keep the index local, child
+END
+thread 3 /elsewhere '"cli"' <<'END'
+user Keep the index local over there
+agent Only elsewhere.
+END
+
+run index >"$home/reply"
+grep -q '"index":"current"' "$home/reply" || { cat "$home/reply" "$home/stderr" >&2; exit 1; }
+
+asked=$(find_id 'index local' /demo)
+expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" read "$asked" --workspace /demo
+expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo/ --reply
+echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\"}]}" search --workspace /demo
+echo 'child' | expect 0 '{"v":1,"results":[]}' search --workspace /demo
+
+child=$(find_id child /demo --all)
+[ -n "$child" ]
+expect 3 "$(error unavailable)" read "$child" --workspace /demo
+expect 0 "{\"v\":1,\"id\":\"$child\",\"excerpt\":\"Keep the index local, child\"}" read "$child" --workspace /demo --all
+
+foreign=$(find_id 'index local' /elsewhere)
+[ -n "$foreign" ]
+expect 3 "$(error unavailable)" read "$foreign" --workspace /demo --all --reply
+
+expect 0 "{\"v\":1,\"id\":\"$(find_id backup /demo)\",\"withheld\":true}" read "$(find_id backup /demo)" --workspace /demo --reply
+expect 3 "$(error no_reply)" read "$(find_id release /demo)" --workspace /demo --reply
+
+for bad in / demo /demo/../other ''; do
+  echo index | expect 2 "$(error invalid_input)" search --workspace "$bad"
+done
+echo | expect 2 "$(error invalid_input)" search --workspace /demo
+echo a b c d e f g h i j k l m | expect 2 "$(error invalid_input)" search --workspace /demo
+head -c 5000 /dev/zero | tr '\0' a | expect 2 "$(error invalid_input)" search --workspace /demo
+
+echo >>"$home/.codex/sessions/rollout-00000000-0000-4000-8000-000000000003.jsonl"
+run read "$asked" --workspace /demo | grep -q '"snapshot":"20' || { echo "a stale read has no snapshot" >&2; exit 1; }
+run doctor | grep -q '"index":"stale".*"next":"recall index"' || { echo "doctor does not report a stale index" >&2; exit 1; }

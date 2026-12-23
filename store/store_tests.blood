@@ -17,20 +17,16 @@ fn message(key: str, ordinal: u64, body: str) -> Message {
     }
 }
 
-/// Every archive line, after the full-text index is checked against the messages it covers.
+/// Every archive line.
 fn dump(mut s: Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let lines: Vec<str> = []
     s.each_record() { r => lines.push(r.encode()) }?
     lines
 }
 
-fn check_index(mut s: Store) needs { sqlite.Native } fails { sqlite.Error } {
-    s.db.exec("INSERT INTO message_fts(message_fts, rank) VALUES ('integrity-check', 1)")?
-}
-
 fn found(mut s: Store, term: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let out: Vec<str> = []
-    for row in s.db.query("SELECT native_key FROM message_fts JOIN messages ON key = message_fts.rowid JOIN provenance ON message_id = id WHERE message_fts MATCH ? ORDER BY session_id, ordinal", [.Text(term.clone())])? {
+    for row in s.db.query("SELECT native_key FROM messages JOIN provenance ON message_id = id WHERE body LIKE '%' || ? || '%' ORDER BY session_id, ordinal", [.Text(term.clone())])? {
         out.push(text(row[0])?)
     }
     out
@@ -80,7 +76,6 @@ test "a repeated scan writes only the generation, source, session and checkpoint
             assert after.slice(1, after.len()) == before.slice(1, before.len())
             assert s.db.query("SELECT key, id FROM messages ORDER BY key", [])? == keys
             assert s.checkpoint("local-1", "a.jsonl")? == .Some("120")
-            check_index(mut s)?
         }? }?
     }
 }
@@ -111,13 +106,11 @@ test "a failure at any step leaves the previous generation" {
                 assert dump(mut s)? == before
                 assert s.checkpoint("local-1", "a.jsonl")? == .Some("120")
                 assert found(mut s, "changed")? == []
-                check_index(mut s)?
             }
             edit_until(mut s, 5)?
             assert bodies(mut s)?.len() == 3
             assert s.checkpoint("local-1", "a.jsonl")? == .Some("240")
             assert found(mut s, "changed")? == ["2"]
-            check_index(mut s)?
         }? }?
     }
 }
@@ -169,7 +162,6 @@ test "restores the shared archive byte for byte" {
             out.push(checker.write(checker.trailer())?)
             checker.finish()?
             assert out == archive
-            check_index(mut s)?
         }? }?
     }
 }
@@ -210,7 +202,6 @@ test "a collision keeps that session and lets the update continue" {
             assert found(mut s, "backup")? == ["2"]
             assert found(mut s, "lost")? == []
             assert found(mut s, "index")? == ["1"]
-            check_index(mut s)?
         }? }?
     }
 }
@@ -332,7 +323,6 @@ test "random edits, moves and deletions match a plain list" (seed: u64) {
                 let want: Vec<str> = []
                 for m in model { want.push("${m.ordinal} ${m.body}") }
                 assert bodies(mut s)? == want
-                check_index(mut s)?
             }
         }? }?
     }

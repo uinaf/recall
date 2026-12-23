@@ -2,6 +2,12 @@ Package {
     name: "recall"
     version: "0.0.0"
     entry: "recall.main"
-    caps: [.Env, .Stdio]
-    deps: [Dep { name: "sqlite", caps: [], allow_ffi: true }]
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "contract", caps: [] },
+        Dep { name: "index", caps: [.Clock, .Fs, .Random], allow_ffi: true },
+        Dep { name: "query", caps: [.Fs], allow_ffi: true },
+        Dep { name: "sqlite", caps: [], allow_ffi: true },
+        Dep { name: "store", caps: [.Fs], allow_ffi: true },
+    ]
 }

@@ -35,19 +35,6 @@ CREATE TABLE checkpoints(
   generation INTEGER NOT NULL,
   PRIMARY KEY (source_id, stream)
 ) STRICT, WITHOUT ROWID;
-CREATE VIRTUAL TABLE message_fts USING fts5(
-  body, content='messages', content_rowid='key', tokenize='porter unicode61'
-);
-CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
-  INSERT INTO message_fts(rowid, body) VALUES (new.key, new.body);
-END;
-CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
-  INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.key, old.body);
-END;
-CREATE TRIGGER messages_au AFTER UPDATE OF body ON messages BEGIN
-  INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.key, old.body);
-  INSERT INTO message_fts(rowid, body) VALUES (new.key, new.body);
-END;
 """]
 
 fn pragma(mut db: sqlite.Db, name: str) -> i64 needs { sqlite.Native } fails { sqlite.Error } {
