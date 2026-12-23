@@ -44,6 +44,7 @@ pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, st
     let kept = generations(dir)?
     let next = if kept.is_empty() { 1 } else { kept[kept.len() - 1] + 1 }
     receipt.path = name(dir, next)
+    if std.sys.Fs.exists(receipt.path)? { fail std.sys.IoError { kind: .Exists, path: receipt.path.clone() } }
     std.sys.Fs.rename(pending, receipt.path)?
     sync_folder(dir)?
     prune(dir, kept)?

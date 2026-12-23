@@ -103,6 +103,12 @@ test "never removes the last good archive or a file it did not write" {
                 "recall-18446744073709551615.jsonl",
             ]
             let _ = verify("$dir/recall-000002.jsonl")?
+            let last = "$dir/recall-${contract.MAX_COUNT}.jsonl"
+            for file in [last.clone(), "$dir/recall-${contract.MAX_COUNT - 1}.jsonl"] { std.sys.Fs.write(file, std.bytes.of_str("Mine\n"))? }
+            let refused = false
+            let _ = export(mut s, dir) catch { std.sys.IoError { kind: .Exists, .. } => { refused = true; verify(SAMPLE)? }, _ => ? }
+            assert refused
+            assert std.sys.Fs.read_text(last)? == "Mine\n"
         }?
     }
 }
