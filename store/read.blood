@@ -49,9 +49,9 @@ FROM messages m JOIN provenance p ON p.message_id = m.id WHERE m.session_id = ?1
     Held { count: natural(rows[0][0])?, native: int(rows[0][1])? != 0, prompts: int(rows[0][2])? != 0, last: maybe_text(rows[0][3])? }
 }
 
-/// Passes the committed content to `visit` in archive order, without a trailer. Every record comes
-/// from the same generation, even while another process writes.
-pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } requires !s.updating {
+/// Passes the content to `visit` in archive order, without a trailer. Every record comes from the same
+/// generation, even while another process writes. Inside an update that is the uncommitted one.
+pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } {
     s.db.exec("SAVEPOINT records")?
     defer { let _ = try s.db.exec("RELEASE records") }
     let sources: Vec<str> = []
