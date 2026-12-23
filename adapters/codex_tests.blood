@@ -118,14 +118,14 @@ test "keeps an answer that has no completed item" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>
             let first = "${meta(LIVE, "")}${sent(0, "i0", "Early")}${asked(1, "i1", "Go")}${sent(2, "x", "Same text")}${answered(3, "i2", "Same text")}"
-            put(rollout(home, LIVE), "$first${answered(4, "i3", "Same id")}${sent(5, "i3", "Same  id")}${sent(6, "i4", "Alone")}${asked(7, "i5", "Next")}")?
+            put(rollout(home, LIVE), "$first${answered(4, "i3", "Same id")}${sent(5, "i3", "Same  id")}${sent(6, "i4", "Alone")}${asked(7, "i5", "Next")}${sent(8, "i6", "Same text")}")?
             assert scan_home(mut s, home, Options {})? == Scan { changed: 1 }
             let found: Vec<str> = []
             for row in s.ask("SELECT body FROM messages ORDER BY ordinal", [])? { if row[0] is .Text(one) { found.push(one.clone()) } }
-            assert found == ["Early", "Go", "Same text", "Same id", "Alone", "Next"]
+            assert found == ["Early", "Go", "Same text", "Same id", "Alone", "Next", "Same text"]
             std.sys.Fs.remove(rollout(home, LIVE))?
             let _ = scan_home(mut s, home, Options { recover: true })?
-            assert only(turns(mut s)?, "1/").len() == 6
+            assert only(turns(mut s)?, "1/").len() == 7
         }?
     }
 }

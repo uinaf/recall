@@ -127,7 +127,8 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
     let prompt = contract.MessageOrigin.Unknown
     let messages: Vec<store.Message> = []
     let itemized = false
-    let answers: Vec<(str, store.Message)> = []
+    let answers: Vec<(str, u64, store.Message)> = []
+    let asked: u64 = 0
     let at: u64 = 0
     let line: u64 = 0
     while next_line(src, mut at)? is .Some(json) {
@@ -152,7 +153,7 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
             let body = joined(payload, "")?
             if !body.is_empty() {
                 let ordinal = json.opt_u64("ordinal")? ?? (line - 1)
-                answers.push((payload.str_or("id", "")?, store.Message {
+                answers.push((payload.str_or("id", "")?, asked, store.Message {
                     native_key: "line-$ordinal", ordinal, role: .Assistant, origin: .Original, body,
                     time_ms: match json.opt_str("timestamp")? { .Some(stamp) => millis(stamp)?, .None => .None },
                     metadata: "{\"item\":${utf8(payload.raw()?)?}}", kind: .Native, partial: false,
@@ -169,6 +170,7 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
         if time is .None && json.opt_str("timestamp")? is .Some(stamp) { time = millis(stamp)? }
         let ordinal = json.opt_u64("ordinal")? ?? (line - 1)
         if rollout_item(kind, item, itemized, prompt)? is .Some((role, origin, body)) {
+            if role == .User { asked += 1 }
             messages.push(store.Message {
                 native_key: if itemized { item.str_or("id", "")? } else { "line-$ordinal" },
                 ordinal, role, origin, body, time_ms: time, metadata: "{\"item\":${utf8(item.raw()?)?}}",
@@ -182,16 +184,20 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
     (found, messages)
 }
 
-/// Codex sometimes sends an answer to the model's history but completes no item for it.
-priv fn add_unlisted(mut messages: Vec<store.Message>, answers: [(str, store.Message)]) {
+/// Codex sometimes sends an answer to the model's history but completes no item for it. Each answer
+/// comes with its item ID and the number of prompts before it. An item repeats an answer when it has
+/// the same ID, or the same text in the same turn.
+priv fn add_unlisted(mut messages: Vec<store.Message>, answers: [(str, u64, store.Message)]) {
     let listed: Set<str> = Set.new()
+    let asked: u64 = 0
     for m in messages {
+        if m.role == .User { asked += 1 }
         if m.role != .Assistant { continue }
         let _ = listed.insert(m.native_key.clone())
-        let _ = listed.insert(m.body.clone())
+        let _ = listed.insert("$asked ${m.body}")
     }
     let before = messages.len()
-    for (id, m) in answers { if !listed.contains(id) && !listed.contains(m.body) { messages.push(m.clone()) } }
+    for (id, turn, m) in answers { if !listed.contains(id) && !listed.contains("$turn ${m.body}") { messages.push(m.clone()) } }
     if messages.len() > before { messages.sort_by_key() { m => m.ordinal } }
 }
 
