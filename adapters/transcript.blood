@@ -36,13 +36,13 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
             if messages.is_empty() || !held.native && (messages.len() < held.count || !covers(session, messages, held)) { return .Yes }
             for m in mut messages { m.partial = true }
             if held.native {
-                match join(messages, s.messages(source_id, file.id)?) {
+                match join(messages, s.messages(source_id, file.id)?, .Refused) {
                     .Whole => {}
                     .Joined(all) => { messages = all.clone() }
                     .Stays(_) => return .Yes,
                 }
             }
-            scan.commit(mut s, session, messages, "", true)?
+            scan.commit(mut s, session, messages, "")?
         }
         return .Yes
     }
@@ -50,7 +50,7 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
     let seen = sample(bytes[..len])
     if !appended(before, bytes) {
         if held.native {
-            match join(messages, s.messages(source_id, file.id)?) {
+            match join(messages, s.messages(source_id, file.id)?, .Refused) {
                 .Whole => {}
                 .Joined(all) => { messages = all.clone(); seen = JOINED }
                 .Stays(reason) => { scan.gap(file.id, reason); return .Yes }
@@ -61,7 +61,7 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
         }
     }
     if messages.is_empty() { return .Empty }
-    scan.commit(mut s, session, messages, "$len $seen$state", true)?
+    scan.commit(mut s, session, messages, "$len $seen$state")?
     .Yes
 }
 
@@ -79,10 +79,16 @@ priv enum Join {
     Stays(adapters.Reason),
 }
 
+/// What it means that a source lacks prompts, or only lacks messages. An agent that lets a person undo
+/// turns does this on purpose. In a transcript it is damage.
+@derive(Copy, std.Eq)
+priv enum Losses { Kept, Refused }
+
 /// Joins `messages` with the `old` ones of the same session. A message that is gone stays behind the one
 /// that it followed. Nothing changes when a prompt is gone, when another message took the position
-/// that names a lost one, or when `messages` bring nothing new.
-priv fn join(messages: [store.Message], old: [store.Message]) -> Join {
+/// that names a lost one, or when `messages` bring nothing new. When losses are `Kept`, none of these
+/// stops it.
+priv fn join(messages: [store.Message], old: [store.Message], losses: Losses) -> Join {
     let places: Map<str, u64> = Map.new()
     for i in 0..messages.len() { places.insert(messages[i].native_key.clone(), i) }
     let twins: Vec<Option<u64>> = []
@@ -124,7 +130,7 @@ priv fn join(messages: [store.Message], old: [store.Message]) -> Join {
         lost.insert(next, list)
     }
     let more = taken.len() < messages.len()
-    if torn || !lost.is_empty() && !more && !fresh { return .Stays(if more { .Diverged } else { .Shrunk }) }
+    if losses == .Refused && (torn || !lost.is_empty() && !more && !fresh) { return .Stays(if more { .Diverged } else { .Shrunk }) }
     if lost.is_empty() { return .Whole }
     let out: Vec<store.Message> = []
     let at: u64 = 0
