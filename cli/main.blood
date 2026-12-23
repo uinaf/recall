@@ -7,11 +7,17 @@ usage: recall search --workspace DIR [--all] < keywords
        recall read ID --workspace DIR [--reply] [--all]
        recall doctor
        recall index [--recover]
+       recall export DIR
+       recall verify FILE
+       recall restore FILE --to DIR
        recall --version
 
 DIR is an absolute path. Search reads 1 to 12 keywords from standard input.
---all includes prompts that no person typed. Only index writes. --recover also reads Codex threads
-whose transcript is gone, from the Codex history database. Replies are JSON on standard output.
+--all includes prompts that no person typed. --recover also reads Codex
+threads whose transcript is gone, from the Codex history database.
+
+Lookups never write. Export adds a checked archive to DIR and keeps the newest two. Restore fills
+a new index in DIR, which RECALL_HOME then selects. Replies are JSON on standard output.
 """
 
 /// A failed command, as the reply that reports it.
@@ -51,6 +57,9 @@ fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env,
         if args.len() != 1 && !recover { fail Failed { code: .InvalidInput } }
         return build(recover)?
     }
+    if args[0] == "export" && args.len() == 2 { return export(args[1])? }
+    if args[0] == "verify" && args.len() == 2 { return verify(args[1])? }
+    if args[0] == "restore" && args.len() == 4 && args[2] == "--to" { return restore(args[1], args[3])? }
     let request = parse(args[1..])?
     match args[0] {
         "search" => {
@@ -170,6 +179,95 @@ fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env
         fail Failed { code: .Internal, next: .Some("recall doctor") }
     }
     doctor()?
+}
+
+fn archived(r: archive.Receipt) -> str {
+    std.json.encode(contract.ArchiveReply { path: r.path.clone(), sha256: r.sha256.clone(), counts: r.counts })
+}
+
+fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
+    if path.is_empty() || path.starts_with("-") { fail Failed { code: .InvalidInput } }
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => fail Failed { code: .InvalidInput } }
+}
+
+fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
+    let (code, text): (contract.Code, str) = match why {
+        .Incomplete => (.IncompleteIndex, "a source has gaps or was never read"),
+        .Busy => (.Internal, "another export is running"),
+        .InUse => (.InvalidInput, "the destination already holds history"),
+        .Empty => (.InvalidArchive, "the archive has no messages"),
+    }
+    std.sys.Stdio.eprintln(text)
+    if code == .IncompleteIndex { return incomplete() }
+    Failed { code }
+}
+
+fn blocked(kind: std.sys.IoKind, path: str) -> Failed needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$path: $kind")
+    Failed { code: if kind == .NotFound { .InvalidInput } else { .Internal } }
+}
+
+fn export(given: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let dir = absolute(given)?
+    let s = open_index()?
+    defer s.close()
+    let done = archive.export(mut s, dir) catch {
+        archive.Refusal.Incomplete => fail refused(.Incomplete),
+        archive.Refusal.Busy => fail refused(.Busy),
+        archive.Refusal.InUse => fail refused(.InUse),
+        archive.Refusal.Empty => fail refused(.Empty),
+        contract.ArchiveError { line, reason } => {
+            std.sys.Stdio.eprintln("line $line: $reason")
+            fail Failed { code: .InvalidArchive }
+        }
+        std.sys.IoError { kind, path } => fail blocked(kind, path),
+        _ => fail Failed { code: .Internal, next: .Some("recall doctor") },
+    }
+    archived(done)
+}
+
+fn verify(given: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let done = archive.verify(absolute(given)?) catch {
+        archive.Refusal.Incomplete => fail refused(.Incomplete),
+        archive.Refusal.Busy => fail refused(.Busy),
+        archive.Refusal.InUse => fail refused(.InUse),
+        archive.Refusal.Empty => fail refused(.Empty),
+        contract.ArchiveError { line, reason } => {
+            std.sys.Stdio.eprintln("line $line: $reason")
+            fail Failed { code: .InvalidArchive }
+        }
+        std.sys.IoError { kind, path } => fail blocked(kind, path),
+        _ => ?,
+    }
+    archived(done)
+}
+
+fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let path = absolute(given)?
+    let dir = absolute(to)?
+    let done = refill(path, dir) catch {
+        archive.Refusal.Incomplete => fail refused(.Incomplete),
+        archive.Refusal.Busy => fail refused(.Busy),
+        archive.Refusal.InUse => fail refused(.InUse),
+        archive.Refusal.Empty => fail refused(.Empty),
+        contract.ArchiveError { line, reason } => {
+            std.sys.Stdio.eprintln("line $line: $reason")
+            fail Failed { code: .InvalidArchive }
+        }
+        std.sys.IoError { kind, path } => fail blocked(kind, path),
+        store.Problem.NotRecall => fail refused(.InUse),
+        store.Problem.NewerSchema => fail refused(.InUse),
+        _ => fail Failed { code: .Internal },
+    }
+    archived(done)
+}
+
+fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal } {
+    if !std.sys.Fs.exists(path)? { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+    let s = store.Store.create("$dir/index.db")?
+    defer s.close()
+    archive.restore(mut s, path)?
 }
 
 fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }

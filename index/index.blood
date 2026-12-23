@@ -38,10 +38,13 @@ pub fn present(places: [Wanted]) -> Vec<Wanted> needs { std.sys.Fs } fails { std
     out
 }
 
-/// Whether a source for every one of `places` that exists is in the index.
+/// Whether a source for every one of `places` that exists is in the index. An index that was only
+/// restored stands for the machine it came from, so nothing is missing from it.
 pub fn knows(mut s: store.Store, places: [Wanted]) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
     let roots: Set<str> = Set.new()
-    for source in s.sources()? { if source.root is .Some(root) { let _ = roots.insert(root.clone()) } }
+    let sources = s.sources()?
+    for source in sources { if source.root is .Some(root) { let _ = roots.insert(root.clone()) } }
+    if roots.is_empty() { return !sources.is_empty() }
     for w in present(places)? { if !roots.contains(std.sys.Fs.resolve(w.root)?) { return false } }
     true
 }
@@ -117,14 +120,17 @@ fn forget(mut s: store.Store, wanted: [Wanted]) needs { sqlite.Native, std.sys.F
     s.update() { mut s => for id in gone { s.drop_unread(id)? } }?
 }
 
-/// The source that already owns `root`. A source whose own root is gone continues at `root` when
+/// The source that already owns `root`. A source that was restored or whose root is gone continues at `root` when
 /// `root` holds one of its sessions, because then the history moved.
 fn bind(mut s: store.Store, provider: Provider, root: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
     let orphans: Vec<str> = []
     let unread: Option<str> = .None
     for known in s.sources()? {
         if known.provider != provider.name() { continue }
-        let .Some(old) = known.root else { continue }
+        let .Some(old) = known.root else {
+            orphans.push(known.id.clone())
+            continue
+        }
         if old == root {
             if known.read_ms is .Some(_) { return known.id.clone() }
             unread = .Some(known.id.clone())
