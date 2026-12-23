@@ -328,6 +328,69 @@ test "restored history continues when its live source is indexed" {
     }
 }
 
+fn next(mut state: u64, bound: u64) -> u64 {
+    state = state * 48271 % 2147483647
+    state % bound
+}
+
+/// Everything in the index except IDs, which contain the random name of the source.
+fn content(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let out: Vec<str> = []
+    for row in s.ask("""
+SELECT s.native_id || ' ' || s.workspace || ' ' || s.origin || ' ' || coalesce(p.native_id, '-') || ' ' || m.ordinal || ' ' || m.role
+  || ' ' || m.origin || ' ' || m.body || ' ' || m.time_ms || ' ' || m.native_key || ' ' || m.kind || ' ' || m.metadata
+FROM messages m JOIN sessions s ON s.id = m.session_id LEFT JOIN sessions p ON p.id = s.parent_id ORDER BY s.native_id, m.ordinal
+""", [])? { if row[0] is .Text(one) { out.push(one.clone()) } }
+    out
+}
+
+/// Does what an agent can do to its history between two runs.
+fn work(mut state: u64, clock: u64, opencode: str, codex: str, mut threads: Vec<str>) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
+    let side = if next(mut state, 2) == 0 { "ses_root" } else { "ses_side" }
+    match next(mut state, 7) {
+        0 | 1 | 2 => {
+            let i = next(mut state, 2)
+            let id = if i == 0 { THREAD } else { OTHER }
+            if threads[i].is_empty() { threads[i] = rollout([]).replace(THREAD, id) }
+            let kind = if next(mut state, 2) == 0 { "UserMessage" } else { "AgentMessage" }
+            threads[i].push("{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"completed_at_ms\":$clock,\"item\":{\"type\":\"$kind\",\"id\":\"k$clock\",\"content\":[{\"text\":\"Word $clock\"}]}}}\n")
+            let open = if next(mut state, 3) == 0 { "{\"type\":\"event" } else { "" }
+            std.sys.Fs.write("$codex/sessions/rollout-$id.jsonl", std.bytes.of_str("${threads[i]}$open"))?
+        }
+        3 => change(opencode, "INSERT INTO session_message SELECT 'new_$clock', '$side', 'user', max(seq) + 1, $clock, $clock, '{\"text\":\"Word $clock\"}' FROM session_message WHERE session_id = '$side'")?,
+        4 => change(opencode, "UPDATE session_message SET data = '{\"text\":\"Edit $clock\"}', time_updated = $clock WHERE type = 'user' AND session_id = '$side'")?,
+        5 => change(opencode, "DELETE FROM session_message WHERE id IN (SELECT id FROM session_message WHERE id LIKE 'new_%' LIMIT 1)")?,
+        _ => change(opencode, "UPDATE session_v2 SET directory = '/demo/$clock', parent_id = CASE WHEN parent_id IS NULL THEN 'ses_root' END WHERE id = 'ses_side'")?,
+    }
+}
+
+test "after any work, an index that was kept up to date or restored equals a new one" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let state = seed % 2147483646 + 1
+            let threads: Vec<str> = [rollout(["First"]), ""]
+            for round in 0u64..12 {
+                for step in 0u64..1 + next(mut state, 3) { work(mut state, 1000 + round * 10 + step, opencode, codex, mut threads)? }
+                for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
+                let path = "$codex/fresh-$round.db"
+                let fresh = store.Store.create(path)?
+                defer fresh.close()
+                let _ = run(mut fresh, both(opencode, codex))?
+                assert content(mut s)? == content(mut fresh)?
+            }
+            let records: Vec<contract.Record> = []
+            s.each_record() { r => records.push(r.clone()) }?
+            let restored = store.Store.create("$codex/restored.db")?
+            defer restored.close()
+            restored.update() { mut r => for record in records { r.restore(record)? } }?
+            for step in 0u64..3 { work(mut state, 2000 + step, opencode, codex, mut threads)? }
+            for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
+            for o in run(mut restored, both(opencode, codex))? { assert o.scan.gaps == [] }
+            assert content(mut restored)? == content(mut s)?
+        }?
+    }
+}
+
 test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>

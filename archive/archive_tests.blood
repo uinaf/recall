@@ -161,13 +161,13 @@ test "stopping an export anywhere keeps the last archive and the next export wor
     }
 }
 
-test "the records come from the state that was found complete" {
+test "the records come from the state that was found ready" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, dir =>
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             let bodies = ""
             s.lookup() { mut s =>
-                whole(mut s)?
+                ready(mut s)?
                 meddle(dir.replace("archives", "index.db"))?
                 s.each_record() { r => if r is .Message { body, .. } { bodies.push(body) } }?
             }?
@@ -196,17 +196,19 @@ test "one export at a time" {
     }
 }
 
-test "refuses to export gaps or nothing" {
+test "exports what it has of a source with gaps, but not of one that was never read" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, dir =>
             s.update() { mut s =>
-                s.put_source("codex-1", "codex", "codex-1", .Some("/gone"))?
-                s.put_scan("codex-1", .Some(1), "", "[{\"session\":\"x\",\"reason\":\"shrunk\"}]")?
+                s.put_source("codex-1", "codex", .Some("/gone"))?
+                s.put_scan("codex-1", .None, "", "[{\"session\":\"\",\"reason\":\"unreadable\"}]")?
             }?
             let refused = false
             let _ = export(mut s, dir) catch { Refusal.Incomplete => { refused = true; verify(SAMPLE)? }, _ => ? }
             assert refused
             assert !std.sys.Fs.exists(dir)?
+            s.update() { mut s => s.put_scan("codex-1", .Some(1), "", "[{\"session\":\"x\",\"reason\":\"shrunk\"}]")? }?
+            assert export(mut s, dir)?.counts.source == 2
         }?
     }
 }

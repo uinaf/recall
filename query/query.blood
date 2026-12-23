@@ -67,8 +67,6 @@ WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
     out
 }
 
-priv const PARTIAL: str = "(SELECT min(partial) FROM provenance WHERE message_id = m.id)"
-
 /// The prompt `id`, or with `reply` the last thing the assistant said before the next prompt. A
 /// prompt that was queued while the assistant worked belongs to the same turn, and a command starts
 /// another one.
@@ -79,11 +77,11 @@ pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt n
 priv fn turn(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = scope.params()
     params.push(.Text(id.clone()))
-    let found = s.ask("SELECT m.body, $PARTIAL, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?
+    let found = s.ask("SELECT m.body, m.partial, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?
     if found.is_empty() { fail .Unavailable }
     if !reply { return excerpt(found[0])? }
     let said = s.ask("""
-SELECT m.body, $PARTIAL FROM messages m WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
+SELECT body, partial FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
   AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND ordinal > ?2
     AND CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END), 9223372036854775807)
 ORDER BY ordinal DESC LIMIT 1

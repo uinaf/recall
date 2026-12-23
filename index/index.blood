@@ -71,7 +71,7 @@ pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.
         let refused: Option<adapters.Reason> = .None
         let outcome = s.update() { mut s =>
             let id = bind(mut s, w.provider, root)?
-            s.put_source(id, w.provider.name(), id, .Some(root.clone()))?
+            s.put_source(id, w.provider.name(), .Some(root.clone()))?
             let scan = w.provider.scan(mut s, id, root, options)?
             s.put_scan(id, .Some(at), seen, std.json.encode(scan.gaps))?
             Outcome { id, provider: w.provider, scan }
@@ -86,7 +86,7 @@ pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.
             outcome.scan.gaps = [adapters.Gap { session: "", reason }]
             outcome.id = s.update() { mut s =>
                 let id = bind(mut s, w.provider, root)?
-                s.put_source(id, w.provider.name(), id, .Some(root.clone()))?
+                s.put_source(id, w.provider.name(), .Some(root.clone()))?
                 s.put_scan(id, .None, seen, std.json.encode(outcome.scan.gaps))?
                 id
             }?

@@ -20,14 +20,13 @@ fn read_all(lines: [str]) -> Option<ArchiveError> {
 /// Reads `lines` with a trailer that matches them, so only the intended fault remains.
 fn read_resealed(lines: [str]) -> Option<ArchiveError> {
     let hash = std.crypto.Sha256.new()
-    let counts = Counts { source: 0, session: 0, message: 0, provenance: 0 }
+    let counts = Counts { source: 0, session: 0, message: 0 }
     let sealed: Vec<str> = []
     for line in lines {
         if line.starts_with("{\"type\":\"trailer\"") { continue }
         if line.starts_with("{\"type\":\"source\"") { counts.source += 1 }
         if line.starts_with("{\"type\":\"session\"") { counts.session += 1 }
         if line.starts_with("{\"type\":\"message\"") { counts.message += 1 }
-        if line.starts_with("{\"type\":\"provenance\"") { counts.provenance += 1 }
         hash.update(std.bytes.of_str("$line\n"))
         sealed.push(line.clone())
     }
@@ -69,7 +68,7 @@ test "accepts the shared archive and writes the same bytes" {
     provide { std.sys.Host } {
         let text = fixture("archive-v1.jsonl")?
         let lines = text.lines()
-        assert lines.len() == 17
+        assert lines.len() == 11
         assert read_all(lines) == .None
         let c = Checker.new()
         let out = ""
@@ -91,13 +90,13 @@ test "refuses damaged archives" {
     provide { std.sys.Host } {
         let ok = archive()?
         assert read_all([]) == refused(1, .Truncated)
-        assert read_all(without(ok, 17)) == refused(17, .Truncated)
-        assert read_all(edited(ok, 7, "SQLite", "sqlite")) == refused(17, .WrongDigest)
-        assert read_all(edited(ok, 17, "\"message\":5", "\"message\":4")) == refused(17, .WrongCount)
-        assert read_all(without(ok, 16)) == refused(16, .WrongCount)
+        assert read_all(without(ok, 11)) == refused(11, .Truncated)
+        assert read_all(edited(ok, 7, "SQLite", "sqlite")) == refused(11, .WrongDigest)
+        assert read_all(edited(ok, 11, "\"message\":5", "\"message\":4")) == refused(11, .WrongCount)
+        assert read_all(without(ok, 10)) == refused(10, .WrongCount)
         let extra = ok.clone()
-        extra.push(ok[16].clone())
-        assert read_all(extra) == refused(18, .OutOfOrder)
+        extra.push(ok[10].clone())
+        assert read_all(extra) == refused(12, .OutOfOrder)
     }
 }
 
@@ -132,15 +131,14 @@ test "refuses broken order, identity and references" {
         assert read_resealed(without(ok, 1)) == refused(1, .OutOfOrder)
         assert read_resealed(swapped(ok, 3)) == refused(4, .OutOfOrder)
         assert read_resealed(swapped(ok, 5)) == refused(6, .OutOfOrder)
-        assert read_resealed(edited(ok, 4, "\"native_id\":\"s3\"", "\"native_id\":\"s2\"")) == refused(4, .Duplicate)
+        assert read_resealed(edited(ok, 4, "\"native_id\":\"s3\"", "\"native_id\":\"s2\"")) == refused(4, .WrongId)
         assert read_resealed(edited(ok, 7, "\"ordinal\":5", "\"ordinal\":4")) == refused(7, .Duplicate)
-        assert read_resealed(edited(ok, 7, "mb276a51666fe6d51", "ma5612005b1fe4107")) == refused(7, .Duplicate)
+        assert read_resealed(edited(ok, 7, "mb276a51666fe6d51", "ma5612005b1fe4107")) == refused(7, .WrongId)
+        assert read_resealed(edited(edited(ok, 7, "mb276a51666fe6d51", "ma5612005b1fe4107"), 7, "\"native_key\":\"m8\"", "\"native_key\":\"m7\"")) == refused(7, .Duplicate)
         assert read_resealed(edited(ok, 1, "local-1", "local-2")) == refused(2, .BrokenReference)
-        assert read_resealed(edited(ok, 1, "\"local-1\"", "\"local-1\",\"local-2\"")) == refused(17, .BrokenReference)
+        assert read_resealed(edited(ok, 1, "\"local-1\"", "\"local-1\",\"local-2\"")) == refused(11, .BrokenReference)
         assert read_resealed(edited(ok, 3, "\"source_id\":\"local-1\"", "\"source_id\":\"other\"")) == refused(3, .BrokenReference)
         assert read_resealed(without(ok, 5)) == refused(9, .BrokenReference)
-        assert read_resealed(without(ok, 7)) == refused(14, .BrokenReference)
-        assert read_resealed(without(ok, 11)) == refused(16, .BrokenReference)
     }
 }
 
@@ -150,8 +148,8 @@ test "refuses to write metadata that would span lines" {
             let c = Checker.new()
             for line in archive()?.slice(0, 5) { let _ = c.read(line)? }
             let record = Record.Message {
-                id: "m1", session_id: "s267dc97d12a534f2", ordinal: 0, role: .User, origin: .Original,
-                body: "one\ntwo", time_ms: .None, metadata: metadata.clone(),
+                id: derive_id("m", ["local-1", "s2", "m1"]), session_id: "s267dc97d12a534f2", ordinal: 0, role: .User, origin: .Original,
+                body: "one\ntwo", time_ms: .None, native_key: "m1", kind: .Native, partial: false, metadata: metadata.clone(),
             }
             let written = try c.write(record)
             match written {

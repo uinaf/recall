@@ -112,10 +112,11 @@ pub struct DoctorReply {
     @std.Json(omit_empty) pub next: Option<str> = .None
 }
 
-/// What export, verify and restore report about an archive.
+/// What export, verify and restore report about an archive. `gaps` counts what the index could not
+/// bring up to date before an export.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
-pub struct ArchiveReply { pub v: u32 = VERSION, pub path: str, pub sha256: str, pub counts: Counts }
+pub struct ArchiveReply { pub v: u32 = VERSION, pub path: str, pub sha256: str, pub counts: Counts, @std.Json(omit_empty) pub gaps: Option<u64> = .None }
 
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")

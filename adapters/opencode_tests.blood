@@ -8,7 +8,7 @@ fn change(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
 
 fn scan(mut s: store.Store, path: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     s.update() { mut s =>
-        s.put_source("local-1", "opencode", "laptop", .Some(path.clone()))?
+        s.put_source("local-1", "opencode", .Some(path.clone()))?
         Provider.OpenCode.scan(mut s, "local-1", path, Options {})?
     }?
 }

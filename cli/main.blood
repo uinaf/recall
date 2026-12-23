@@ -224,8 +224,10 @@ priv fn skill_command(args: [str]) -> str needs { std.sys.Env, std.sys.Fs, std.s
     std.json.encode(contract.SkillReply { path, state, next })
 }
 
-priv fn archived(r: archive.Receipt) -> str {
-    std.json.encode(contract.ArchiveReply { path: r.path.clone(), sha256: r.sha256.clone(), counts: r.counts })
+priv fn archived(r: archive.Receipt, gaps: u64) -> str {
+    std.json.encode(contract.ArchiveReply {
+        path: r.path.clone(), sha256: r.sha256.clone(), counts: r.counts, gaps: if gaps > 0 { .Some(gaps) } else { .None },
+    })
 }
 
 priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
@@ -235,7 +237,7 @@ priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
 
 priv fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
     let (code, text): (contract.Code, str) = match why {
-        .Incomplete => (.IncompleteIndex, "a source has gaps or was never read"),
+        .Incomplete => (.IncompleteIndex, "a source was never read"),
         .Busy => (.Internal, "another export is running"),
         .InUse => (.InvalidInput, "the destination already holds history"),
         .Empty => (.InvalidArchive, "the archive has no messages"),
@@ -267,7 +269,9 @@ priv fn export(given: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs
         sqlite.Error { code, .. } => fail broke(code),
         _ => fail damaged(),
     }
-    archived(done)
+    let gaps: u64 = 0
+    for source in s.sources() catch { _ => fail damaged() } { gaps += (status(source) catch { std.json.Bad { .. } => fail damaged() }).gap_count }
+    archived(done, gaps)
 }
 
 priv fn verify(given: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
@@ -283,7 +287,7 @@ priv fn verify(given: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Fa
         std.sys.IoError { kind, path } => fail blocked(kind, path),
         _ => ?,
     }
-    archived(done)
+    archived(done, 0)
 }
 
 priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Stdio } fails { Failed } {
@@ -304,7 +308,7 @@ priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, s
         sqlite.Error { code, .. } => fail broke(code),
         _ => fail Failed { code: .Internal },
     }
-    archived(done)
+    archived(done, 0)
 }
 
 priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal } {
