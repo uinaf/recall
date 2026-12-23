@@ -1,0 +1,102 @@
+/// The only writer of the local index. Readers always see one committed generation.
+namespace store
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Problem {
+    /// The file is a database that recall did not create.
+    NotRecall,
+    /// A newer recall wrote this index.
+    NewerSchema,
+    /// The index does not exist or has not been created yet.
+    Missing,
+    /// Two different messages or sessions claim one identity or position.
+    Collision,
+    /// A stored value does not decode as version 1.
+    Corrupt,
+}
+
+pub linear struct Store { priv db: sqlite.Db, priv updating: bool }
+
+/// One conversation as an adapter reports it.
+@derive(std.Eq, std.Show)
+pub struct Session {
+    pub source_id: str
+    pub native_id: str
+    pub workspace: str
+    pub parent_native_id: Option<str>
+    pub origin: contract.SessionOrigin
+}
+
+/// One message. `native_key` is stable within its session, and `metadata` is a one-line JSON object.
+@derive(std.Eq, std.Show)
+pub struct Message {
+    pub native_key: str
+    pub ordinal: u64
+    pub role: contract.Role
+    pub origin: contract.MessageOrigin
+    pub body: str
+    pub time_ms: Option<i64>
+    pub metadata: str
+    pub kind: contract.ProvenanceKind
+    pub partial: bool
+}
+
+pub fn Session.id(s: Session) -> str { contract.derive_id("s", [s.source_id.clone(), s.native_id.clone()]) }
+
+pub fn Message.id(m: Message, session: Session) -> str {
+    contract.derive_id("m", [session.source_id.clone(), session.native_id.clone(), m.native_key.clone()])
+}
+
+/// Opens the index for writing. A new index is readable only by its owner.
+pub fn Store.create(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?
+        std.sys.Fs.close(move fd)?
+    }
+    let db = sqlite.Db.open(path, .ReadWrite)?
+    errdefer db.close()
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL")?
+    migrate(mut db)?
+    let _ = db.query("PRAGMA journal_mode = WAL", [])?
+    Store { db: move db, updating: false }
+}
+
+/// Opens an existing index for lookups. It never creates, upgrades or changes one.
+pub fn Store.open(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { fail .Missing }
+    let db = sqlite.Db.open(path, .ReadOnly)?
+    errdefer db.close()
+    let version = pragma(mut db, "user_version")?
+    if pragma(mut db, "application_id")? != APPLICATION_ID {
+        if db.query("SELECT 1 FROM sqlite_schema LIMIT 1", [])?.is_empty() { fail .Missing }
+        fail .NotRecall
+    }
+    if version > MIGRATIONS.len().to_i64() { fail .NewerSchema }
+    if version < MIGRATIONS.len().to_i64() { fail .Missing }
+    Store { db: move db, updating: false }
+}
+
+pub fn Store.close(move s: Store) needs { sqlite.Native } {
+    let Store { db, .. } = move s
+    db.close()
+}
+
+/// The number of committed updates.
+pub fn Store.generation(mut s: Store) -> i64 needs { sqlite.Native } fails { sqlite.Error } { committed(mut s.db)? }
+
+fn committed(mut db: sqlite.Db) -> i64 needs { sqlite.Native } fails { sqlite.Error } {
+    let rows = db.query("SELECT generation FROM state", [])?
+    if rows[0][0] is .Int(n) { n } else { 0 }
+}
+
+/// Runs `body` as the only writer and commits a new generation. If `body` fails, nothing changes.
+pub fn Store.update<T>(mut s: Store, body: |mut Store| -> T from { body } fails E) -> T needs { sqlite.Native } fails { sqlite.Error, E } requires !s.updating {
+    s.db.exec("BEGIN IMMEDIATE")?
+    s.updating = true
+    defer { s.updating = false }
+    errdefer { let _ = try s.db.exec("ROLLBACK") }
+    s.db.exec("UPDATE state SET generation = generation + 1")?
+    let out = body(mut s)?
+    s.db.exec("COMMIT")?
+    out
+}
