@@ -121,3 +121,6 @@ want="{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}"
 sed 's/Use SQLite/Use sqlite/' "$file" >"$home/changed"
 expect 5 "$(error invalid_archive)" verify "$home/changed"
 expect 5 "$(error invalid_archive)" restore "$home/changed" --to "$home/other"
+
+run restore fixtures/archive/cass-v3.jsonl --to "$home/cass" >/dev/null
+[ "$(echo 'index local' | env -i HOME="$home" RECALL_HOME="$home/cass" "$bin" search --workspace /demo | grep -c '"source":"claude_code"')" = 1 ] || { echo "a cass export lost a prompt" >&2; exit 1; }

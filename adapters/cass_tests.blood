@@ -1,0 +1,156 @@
+namespace adapters
+
+const EXPORT: str = "fixtures/archive/cass-v3.jsonl"
+
+fn copy_cass(mut s: store.Store, path: str) -> Option<CassCopy> needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+    let copied = s.update() { mut s => scan_cass(mut s, path)? } catch { contract.ArchiveError { .. } => return .None, _ => ? }
+    .Some(copied)
+}
+
+fn with_export(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-cass")?
+    defer { dir.close() ?? () }
+    let s = store.Store.create(dir.join("index.db")?)?
+    defer s.close()
+    body(mut s, dir.join("export.jsonl")?)?
+}
+
+fn expected() -> Vec<str> {
+    let second = "00000000-0000-4000-8000-00000000000b"
+    [
+        "$LIVE/system/synthetic/# AGENTS.md instructions", "$LIVE/user/original/Rename the binary", "$LIVE/assistant/original/Renamed.",
+        "$FIRST/user/original/Keep the index local?", "$FIRST/tool/original/", "$FIRST/tool/original/",
+        "$FIRST/assistant/original/Yes. Use SQLite.", "$FIRST/system/synthetic/<task-notification>done</task-notification>",
+        "$FIRST/agent-x/user/synthetic/Check the index", "$FIRST/agent-x/assistant/original/Checked.",
+        "$second/user/original/Bu günlük silinecek mi? 🐦‍⬛", "$second/assistant/original/Hayır.${" x".repeat(300)}",
+    ]
+}
+
+test "copies a cass export under the IDs of live sessions" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_export() { mut s, _path =>
+            assert is_cass(EXPORT)?
+            assert !is_cass("fixtures/common/archive-v1.jsonl")?
+            let .Some(copied) = copy_cass(mut s, EXPORT)? else { fail std.NotFound {} }
+            assert copied.counts == contract.Counts { source: 2, session: 4, message: 12, provenance: 12 }
+            assert lines_of(mut s)? == expected()
+            for row in s.ask("SELECT metadata FROM messages WHERE role = 'tool' ORDER BY ordinal", [])? {
+                let .Text(kept) = row[0].clone() else { fail std.NotFound {} }
+                assert kept.contains("README.md") || kept.contains("# demo")
+            }
+            s.each_record() { r => assert contract.Record.decode(r.encode()) is .Some(_) }?
+        }?
+    }
+}
+
+test "refuses a changed, cut or reordered cass export" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_export() { mut s, path =>
+            let whole = std.sys.Fs.read_text(EXPORT)?
+            let lines = whole.lines()
+            let bad: Vec<str> = [whole.replace("Use SQLite", "Use sqlite"), whole.replace("\"schema_version\":3", "\"schema_version\":4"), "$whole{}\n"]
+            for i in 0..lines.len() {
+                let some = ""
+                for j in 0..lines.len() { if i != j { some.push("${lines[j]}\n") } }
+                bad.push(some)
+            }
+            for text in bad {
+                put(path, text)?
+                assert copy_cass(mut s, path)? is .None
+                assert s.sources()?.is_empty()
+            }
+        }?
+    }
+}
+
+test "joins a row that cass split over several lines" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_export() { mut s, path =>
+            let out = ""
+            for line in std.sys.Fs.read_text(EXPORT)?.lines() {
+                if !line.starts_with("{\"type\":\"row\"") || !line.contains("Hayır") { out.push("$line\n"); continue }
+                let bytes = std.bytes.of_str("$line\n")
+                out.push("{\"type\":\"row_start\",\"bytes\":${bytes.len()}}\n")
+                out.push("{\"type\":\"row_chunk\",\"sequence\":0,\"data\":\"${std.enc.base64_str(bytes[..100], .Standard)}\"}\n")
+                out.push("{\"type\":\"row_chunk\",\"sequence\":1,\"data\":\"${std.enc.base64_str(bytes[100..], .Standard)}\"}\n")
+                out.push("{\"type\":\"row_end\",\"sha256\":\"\"}\n")
+            }
+            assert out.contains("row_chunk")
+            put(path, out)?
+            assert copy_cass(mut s, path)? is .Some(_)
+            assert lines_of(mut s)? == expected()
+        }?
+    }
+}
+
+/// `text` with the digest that cass would give it.
+fn resealed(text: str) -> str fails { std.NotFound } {
+    let hash = std.crypto.Sha256.new()
+    hash.update(std.bytes.of_str("cass.logical_archive.v3\0"))
+    let out = ""
+    for line in text.lines() {
+        if line.starts_with("{\"type\":\"completion\"") {
+            let hex = ""
+            std.enc.push_hex_in(mut hex, hash.finish(), 32, .Lower)
+            let (before, after) = { let cut = std.text.split_once(line, "\"content_sha256\":\"")?; (cut.before, cut.after) }
+            out.push("$before\"content_sha256\":\"$hex${after[64..]}\n")
+            break
+        }
+        let sealed = line.clone()
+        if line.starts_with("{\"type\":\"header\"") {
+            let cut = std.text.split_once(line, "\"exported_at_ms\":")?
+            let rest = std.text.split_once(cut.after, ",")?
+            sealed = "${cut.before}\"exported_at_ms\":0,${rest.after}"
+        }
+        hash.update(std.bytes.of_str("$sealed\n"))
+        out.push("$line\n")
+    }
+    out
+}
+
+test "keeps the longest copy of a session that cass read twice" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_export() { mut s, path =>
+            let whole = std.sys.Fs.read_text(EXPORT)?
+            assert resealed(whole)? == whole
+            let twice = whole.replace("-demo/00000000-0000-4000-8000-00000000000b.jsonl\"", "-demo/$FIRST.jsonl\"")
+            assert twice != whole
+            put(path, resealed(twice)?)?
+            let .Some(copied) = copy_cass(mut s, path)? else { fail std.NotFound {} }
+            assert copied.counts.session == 3
+            assert lines_of(mut s)? == expected()[..10]
+        }?
+    }
+}
+
+test "live history replaces the copy from cass" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            assert copy_cass(mut s, EXPORT)? is .Some(_)
+            put("$home/projects/-demo/$FIRST.jsonl", "${typed("a", "Keep it local?")}${told("b", "Yes.")}")?
+            let source = "claude_code-cass-fixture"
+            let scan = s.update() { mut s => scan_claude(mut s, source, home)? }?
+            assert scan == Scan { changed: 1 }
+            let after = lines_of(mut s)?
+            assert only(after, "$FIRST/user") == ["$FIRST/user/original/Keep it local?"]
+            assert only(after, "$FIRST/agent-x").len() == 2
+            assert after.len() == 9
+        }?
+    }
+}
+
+test "reads every MessagePack form" {
+    for (bytes, want) in [
+        ("00", "0"), ("7f", "127"), ("e0", "-32"), ("ff", "-1"), ("ccff", "255"), ("cd0100", "256"),
+        ("d080", "-128"), ("d005", "5"), ("d1ff00", "-256"), ("d280000000", "-2147483648"),
+        ("d38000000000000000", "-9223372036854775808"), ("cfffffffffffffffff", "18446744073709551615"),
+        ("cb3ff8000000000000", "1.5"), ("cb7ff0000000000000", "null"),
+        ("c0", "null"), ("c2", "false"), ("c3", "true"), ("a361220a", "\"a\\\"\\n\""), ("d90161", "\"a\""),
+        ("c40100", "\"AA==\""), ("920190", "[1,[]]"), ("81a16b80", "{\"k\":{}}"),
+        ("dc000101", "[1]"), ("de0001a16b01", "{\"k\":1}"),
+    ] { assert unpack(std.enc.hex_decode_vec(bytes)?)? == want }
+    for bad in ["", "c1", "a261", "0000", "ddffffffff", "a1ff"] {
+        let out: Option<str> = try unpack(std.enc.hex_decode_vec(bad)?)
+        assert out is .None
+    }
+}
