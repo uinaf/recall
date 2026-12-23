@@ -9,6 +9,10 @@ INSERT INTO state VALUES (1, 0);
 CREATE TABLE sources(
   id TEXT PRIMARY KEY, provider TEXT NOT NULL, namespace TEXT NOT NULL UNIQUE, root TEXT
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE scans(
+  source_id TEXT PRIMARY KEY REFERENCES sources(id), read_ms INTEGER, complete_ms INTEGER,
+  fingerprint TEXT NOT NULL, gaps TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
 CREATE TABLE sessions(
   id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id), native_id TEXT NOT NULL,
   workspace TEXT NOT NULL, parent_id TEXT, origin TEXT NOT NULL,

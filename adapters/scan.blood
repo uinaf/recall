@@ -3,14 +3,19 @@ namespace adapters
 
 @derive(Copy, std.Eq, std.Show)
 pub enum Refusal {
+    /// The source cannot be opened or read.
+    Unreadable,
     /// The source has a layout that this version cannot read.
     UnsupportedSchema,
     /// A field that identifies or orders history is missing or has the wrong type.
     BadRecord,
 }
 
-@derive(Copy, std.Eq, std.Show)
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum Reason {
+    /// The whole source has a layout that this version cannot read.
+    Unsupported,
     /// Two messages claim one identity or position, or two files claim one session.
     Collision,
     /// The session exists but cannot be parsed.
@@ -24,7 +29,8 @@ pub enum Reason {
 }
 
 /// A session that this scan could not bring up to date. The index keeps its previous content.
-@derive(std.Eq, std.Show)
+/// `session` is empty when the whole source is affected.
+@derive(std.Eq, std.Show, std.Json)
 pub struct Gap { pub session: str, pub reason: Reason }
 
 /// What one scan did. The source is completely indexed only when `gaps` is empty.
@@ -51,6 +57,19 @@ fn Scan.commit(mut scan: Scan, mut s: store.Store, session: store.Session, messa
     }
     s.put_checkpoint(session.source_id, session.native_id, cursor)?
     scan.changed += 1
+}
+
+/// Asks the source. Its failures must not look like failures of the index.
+fn ask(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) -> Vec<Vec<sqlite.Value>> needs { sqlite.Native } fails { Refusal } {
+    db.query(sql, params) catch { sqlite.Error { .. } => fail .Unreadable }
+}
+
+/// Opens a source database and keeps one snapshot of it.
+fn open_source(path: str) -> sqlite.Db needs { sqlite.Native } fails { Refusal } {
+    let db = sqlite.Db.open(path, .ReadOnly) catch { sqlite.Error { .. } => fail .Unreadable }
+    errdefer db.close()
+    let _ = ask(mut db, "BEGIN", [])?
+    db
 }
 
 fn text(v: sqlite.Value) -> str fails { Refusal } {

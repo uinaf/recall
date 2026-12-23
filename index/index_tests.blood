@@ -1,0 +1,232 @@
+namespace index
+
+const THREAD: str = "00000000-0000-4000-8000-000000000001"
+
+@derive(Copy)
+struct Halt {}
+
+const OTHER: str = "00000000-0000-4000-8000-000000000002"
+
+fn change(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
+    let db = sqlite.Db.open(path, .Create)?
+    defer db.close()
+    db.exec(sql)?
+}
+
+fn rollout(asked: [str]) -> str {
+    let out = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$THREAD\",\"cwd\":\"/demo\",\"source\":\"cli\"}}\n"
+    for i in 0..asked.len() {
+        out.push("{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"completed_at_ms\":1,\"item\":{\"type\":\"UserMessage\",\"id\":\"i$i\",\"content\":[{\"text\":\"${asked[i]}\"}]}}}\n")
+    }
+    out
+}
+
+fn put(home: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/sessions")?
+    std.sys.Fs.write("$home/sessions/rollout-$THREAD.jsonl", std.bytes.of_str(text))?
+}
+
+fn bodies(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let out: Vec<str> = []
+    s.each_record() { r => if r is .Message { role, origin, body, .. } && role == .User && origin == .Original { out.push(body.clone()) } }?
+    out.sort()
+    out
+}
+
+/// Runs `body` with an empty index, an OpenCode database and a Codex home.
+fn with_sources(body: |mut store.Store, str, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, std.Malformed, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-index")?
+    defer { dir.close() ?? () }
+    std.sys.Fs.make_dir_all(dir.join("home")?)?
+    let base = std.sys.Fs.resolve(dir.join("home")?)?
+    change("$base/opencode.db", std.sys.Fs.read_text("fixtures/sources/opencode.sql")?)?
+    put("$base/codex", rollout(["First"]))?
+    let s = store.Store.create("$base/index.db")?
+    defer s.close()
+    body(mut s, "$base/opencode.db", "$base/codex")?
+}
+
+fn both(opencode: str, codex: str) -> Vec<Wanted> {
+    [Wanted { provider: .OpenCode, root: opencode.clone() }, Wanted { provider: .Codex, root: codex.clone() }]
+}
+
+fn find(sources: [store.Source], provider: str) -> store.Source fails { std.NotFound } {
+    for s in sources { if s.provider == provider { return s.clone() } }
+    fail std.NotFound {}
+}
+
+test "a full scan is current until a source changes" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            assert freshness(mut s)? == .Incomplete
+            for outcome in run(mut s, both(opencode, codex))? { assert outcome.scan.gaps == [] }
+            assert freshness(mut s)? == .Current
+            for source in s.sources()? { assert source.complete() }
+            let read = find(s.sources()?, "codex")?.read_ms
+            put(codex, rollout(["First", "Second"]))?
+            let .Some(ms) = read else { fail std.NotFound {} }
+            assert freshness(mut s)? == .Stale(ms)
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s)? == .Current
+            assert bodies(mut s)? == ["First", "Keep the index local?", "Review the store", "Second"]
+        }?
+    }
+}
+
+test "follows appended and replaced rollouts" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            let wanted = [Wanted { provider: .Codex, root: codex.clone() }]
+            let _ = run(mut s, wanted)?
+            put(codex, rollout(["First", "Second"]))?
+            assert run(mut s, wanted)?[0].scan == adapters.Scan { changed: 1 }
+            assert bodies(mut s)? == ["First", "Second"]
+            put(codex, rollout(["Rotated", "Again"]))?
+            assert run(mut s, wanted)?[0].scan == adapters.Scan { changed: 1 }
+            assert bodies(mut s)? == ["Again", "Rotated"]
+        }?
+    }
+}
+
+test "a gap keeps the content and the last complete time" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let _ = run(mut s, both(opencode, codex))?
+            let before = find(s.sources()?, "codex")?
+            put(codex, rollout([]))?
+            assert run(mut s, both(opencode, codex))?[1].scan.gaps == [adapters.Gap { session: THREAD, reason: .Shrunk }]
+            let after = find(s.sources()?, "codex")?
+            assert !after.complete()
+            assert after.complete_ms == before.complete_ms
+            assert after.gaps == "[{\"session\":\"$THREAD\",\"reason\":\"shrunk\"}]"
+            assert find(s.sources()?, "opencode")?.complete()
+            let .Some(ms) = before.complete_ms else { fail std.NotFound {} }
+            assert freshness(mut s)? == .Stale(ms)
+            assert bodies(mut s)?.len() == 3
+        }?
+    }
+}
+
+test "an unsupported source blocks completeness and leaves the other one alone" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            change(opencode, "ALTER TABLE session_part RENAME TO future_part")?
+            let first = run(mut s, both(opencode, codex))?
+            assert first[0].scan.gaps == [adapters.Gap { session: "", reason: .Unsupported }]
+            assert first[1].scan == adapters.Scan { changed: 1 }
+            assert freshness(mut s)? == .Incomplete
+            assert !find(s.sources()?, "opencode")?.complete()
+            change(opencode, "ALTER TABLE future_part RENAME TO session_part")?
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s)? == .Current
+            std.sys.Fs.write(opencode, std.bytes.of_str("not a database, and long enough to have a header"))?
+            assert run(mut s, both(opencode, codex))?[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
+            assert bodies(mut s)?.len() == 3
+        }?
+    }
+}
+
+test "an interrupted scan starts again from the committed position" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let _ = run(mut s, [Wanted { provider: .Codex, root: codex.clone() }])?
+            put(codex, rollout(["First", "Second"]))?
+            let id = find(s.sources()?, "codex")?.id
+            let halted = false
+            s.update() { mut s =>
+                assert adapters.scan_codex(mut s, id, codex, adapters.CodexOptions {})?.changed == 1
+                fail Halt {}
+            } catch { Halt { .. } => { halted = true }, _ => ? }
+            assert halted
+            assert bodies(mut s)? == ["First"]
+            assert run(mut s, both(opencode, codex))?[1].scan.changed == 1
+            assert bodies(mut s)?.len() == 4
+        }?
+    }
+}
+
+test "reads one snapshot while OpenCode is writing" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let writer = sqlite.Db.open(opencode, .ReadWrite)?
+            defer writer.close()
+            let _ = writer.query("PRAGMA journal_mode = WAL", [])?
+            writer.exec("BEGIN; UPDATE session_message SET data = '{\"text\":\"Later\"}', time_updated = 999 WHERE id = 'msg_9'")?
+            let _ = run(mut s, both(opencode, codex))?
+            assert bodies(mut s)?.contains("Review the store")
+            writer.exec("COMMIT")?
+            assert freshness(mut s)? != .Current
+            let _ = run(mut s, both(opencode, codex))?
+            assert bodies(mut s)?.contains("Later")
+        }?
+    }
+}
+
+test "history keeps its identity when its folder moves, and a second home gets its own" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            let first = run(mut s, [Wanted { provider: .Codex, root: codex.clone() }])?[0].id
+            std.sys.Fs.rename(codex, "$codex-moved")?
+            std.sys.Fs.make_dir_all("$codex-other/sessions")?
+            let other = rollout(["Elsewhere"]).replace(THREAD, OTHER)
+            std.sys.Fs.write("$codex-other/sessions/rollout-$OTHER.jsonl", std.bytes.of_str(other))?
+            let wanted = [Wanted { provider: .Codex, root: "$codex-other" }, Wanted { provider: .Codex, root: "$codex-moved" }]
+            for _ in 0..2 {
+                let found = run(mut s, wanted)?
+                assert found[0].id != first
+                assert found[1].id == first
+            }
+            assert bodies(mut s)? == ["Elsewhere", "First"]
+        }?
+    }
+}
+
+test "a missing source is a gap and does not stop the next one" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let found = run(mut s, both("$opencode-gone", codex))?
+            assert found[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
+            assert found[1].scan == adapters.Scan { changed: 1 }
+            assert freshness(mut s)? == .Incomplete
+        }?
+    }
+}
+
+test "a corrected path leaves nothing behind" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let _ = run(mut s, both("$opencode-typo", codex))?
+            assert freshness(mut s)? == .Incomplete
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s)? == .Current
+            assert s.sources()?.len() == 2
+        }?
+    }
+}
+
+test "history that moved while unreadable keeps its identity" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, _codex =>
+            let first = run(mut s, [Wanted { provider: .OpenCode, root: opencode.clone() }])?[0].id
+            let moved = [Wanted { provider: .OpenCode, root: "$opencode-moved" }]
+            std.sys.Fs.rename(opencode, "$opencode-kept")?
+            std.sys.Fs.write("$opencode-moved", std.bytes.of_str("not a database, and long enough to have a header"))?
+            assert run(mut s, moved)?[0].id != first
+            assert s.sources()?.len() == 2
+            std.sys.Fs.rename("$opencode-kept", "$opencode-moved")?
+            assert run(mut s, moved)?[0].id == first
+            assert s.sources()?.len() == 1
+            assert freshness(mut s)? == .Current
+        }?
+    }
+}
+
+test "names agents whose history cannot be read yet" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut _s, _opencode, codex =>
+            assert uncovered(codex)? == []
+            std.sys.Fs.make_dir_all("$codex/.claude/projects")?
+            assert uncovered(codex)? == [Uncovered { provider: "claude_code", path: "$codex/.claude/projects" }]
+        }?
+    }
+}

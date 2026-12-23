@@ -1,0 +1,67 @@
+namespace store
+
+/// A source and the result of its last scan. A source restored from an archive has no `root`.
+@derive(std.Eq, std.Show)
+pub struct Source {
+    pub id: str
+    pub provider: str
+    pub root: Option<str>
+    /// When the source was last read, even with gaps.
+    pub read_ms: Option<i64>
+    /// When every session was last up to date.
+    pub complete_ms: Option<i64>
+    /// What the source looked like when the last scan began.
+    pub fingerprint: str
+    /// A JSON list of what the last scan could not bring up to date.
+    pub gaps: str
+}
+
+/// Whether the last scan covered the whole source. A restored source is always complete.
+pub fn Source.complete(s: Source) -> bool {
+    s.gaps == "[]" && (s.root is .None || s.complete_ms is .Some(_))
+}
+
+/// Every source, ordered by ID.
+pub fn Store.sources(mut s: Store) -> Vec<Source> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<Source> = []
+    for row in s.db.query("""
+SELECT id, provider, root, read_ms, complete_ms, coalesce(fingerprint, ''), coalesce(gaps, '[]')
+FROM sources LEFT JOIN scans ON source_id = id ORDER BY id
+""", [])? {
+        out.push(Source {
+            id: text(row[0])?, provider: text(row[1])?, root: maybe_text(row[2])?, read_ms: maybe_int(row[3])?,
+            complete_ms: maybe_int(row[4])?, fingerprint: text(row[5])?, gaps: text(row[6])?,
+        })
+    }
+    out
+}
+
+/// Records a finished scan. `read_ms` is `None` when the source could not be read at all. Times
+/// that this scan did not reach keep their earlier value.
+pub fn Store.put_scan(mut s: Store, source_id: str, read_ms: Option<i64>, fingerprint: str, gaps: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    let complete: Option<i64> = if gaps == "[]" { read_ms } else { .None }
+    write(mut s.db, """
+INSERT INTO scans(source_id, read_ms, complete_ms, fingerprint, gaps) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(source_id) DO UPDATE SET read_ms = coalesce(excluded.read_ms, read_ms),
+  complete_ms = coalesce(excluded.complete_ms, complete_ms),
+  fingerprint = excluded.fingerprint, gaps = excluded.gaps
+""", [.Text(source_id.clone()), moment(read_ms), moment(complete), .Text(fingerprint.clone()), .Text(gaps.clone())])?
+}
+
+/// Forgets a source that was never read. One that was read holds history, so it stays.
+pub fn Store.drop_unread(mut s: Store, source_id: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    let id: sqlite.Value = .Text(source_id.clone())
+    if s.db.query("""
+SELECT 1 FROM sources WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE source_id = ?1)
+  AND NOT EXISTS (SELECT 1 FROM scans WHERE source_id = ?1 AND read_ms IS NOT NULL)
+""", [id.clone()])?.is_empty() { return }
+    write(mut s.db, "DELETE FROM scans WHERE source_id = ?", [id.clone()])?
+    write(mut s.db, "DELETE FROM sources WHERE id = ?", [id])?
+}
+
+/// The provider's own ID of every session in `source_id`.
+pub fn Store.session_ids(mut s: Store, source_id: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<str> = []
+    for row in s.db.query("SELECT native_id FROM sessions WHERE source_id = ?", [.Text(source_id.clone())])? { out.push(text(row[0])?) }
+    out
+}
