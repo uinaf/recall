@@ -286,6 +286,7 @@ jobs:
           mkdir -p "$tap/Formula"
           cp homebrew-tap/Formula/recall.rb "$tap/Formula/"
           brew trust --tap uinaf/rehearsal
+          brew readall --os=all --arch=all uinaf/rehearsal
           brew audit --strict --online --formula uinaf/rehearsal/recall
           brew install uinaf/rehearsal/recall
           brew test uinaf/rehearsal/recall
