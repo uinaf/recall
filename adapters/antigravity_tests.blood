@@ -21,7 +21,7 @@ fn log(home: str, id: str, text: str) needs { std.sys.Fs } fails { std.sys.IoErr
 fn with_antigravity(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, E } {
     let dir = std.r#test.TempDir.with_prefix("recall-antigravity")?
     defer { dir.close() ?? () }
-    let home = dir.join("home")?
+    let home = dir.join("home_full")?
     std.sys.Fs.make_dir_all("$home/brain")?
     change("$home/conversation_summaries.db", """
 CREATE TABLE conversation_summaries (conversation_id text, workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT '');
@@ -66,14 +66,21 @@ test "reads Antigravity conversations with their folder, parent and author" {
     }
 }
 
-test "reads an Antigravity conversation again when its folder becomes known" {
+test "notices a folder or a typed prompt that Antigravity records later" {
     provide { sqlite.Native, std.sys.Host } {
         with_antigravity() { mut s, home =>
             log(home, SCRIPT, prompted(0, "Review this"))?
             assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            let before = Provider.Antigravity.fingerprint(home)?
             change("$home/conversation_summaries.db", "UPDATE conversation_summaries SET workspace_uris = '[\"file:///demo\"]'")?
             assert scan_brain(mut s, home)? == Scan { changed: 1 }
             assert s.ask("SELECT workspace FROM sessions", [])? == [[.Text("/demo")]]
+            let between = Provider.Antigravity.fingerprint(home)?
+            assert between != before
+            put("$home/history.jsonl", "{\"display\":\"x\",\"conversationId\":\"$SCRIPT\"}\n")?
+            assert Provider.Antigravity.fingerprint(home)? != between
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            assert lines_of(mut s)? == ["$SCRIPT/user/original/Review this"]
         }?
     }
 }
@@ -85,8 +92,8 @@ test "reports Antigravity conversations that it cannot read" {
             assert scan_brain(mut s, home)? == Scan { changed: 1 }
             log(home, TALK, prompted(0, "One"))?
             log(home, HELPER, "{\"type\":\"USER_INPUT\"}\n")?
-            std.sys.Fs.make_dir_all("$home/brain/$SCRIPT/.system_generated/logs")?
-            put("$home/brain/$SCRIPT/.system_generated/logs/transcript.jsonl", prompted(0, "Cut"))?
+            std.sys.Fs.make_dir_all(antigravity_logs(home, SCRIPT))?
+            put("${antigravity_logs(home, SCRIPT)}/transcript.jsonl", prompted(0, "Cut"))?
             assert scan_brain(mut s, home)? == Scan { gaps: [
                 Gap { session: HELPER, reason: .Malformed }, Gap { session: TALK, reason: .Shrunk }, Gap { session: SCRIPT, reason: .Unsupported },
             ] }

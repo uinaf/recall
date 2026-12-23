@@ -53,14 +53,15 @@ pub fn Provider.sessions(p: Provider, root: str) -> Set<str> needs { sqlite.Nati
 
 /// Changes whenever a session below `root` appears, grows, moves away or is rewritten.
 pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let databases: Vec<str> = match p {
+    let indexes: Vec<str> = match p {
         .OpenCode => [root.clone()],
         .Codex => ["$root/state_5.sqlite", "$root/thread_history_1.sqlite"],
-        .ClaudeCode | .Antigravity => [],
+        .ClaudeCode => [],
+        .Antigravity => ["$root/conversation_summaries.db", "$root/history.jsonl"],
     }
     let files = match p { .OpenCode => [], .Codex => codex_files(root), .ClaudeCode => claude_files(root), .Antigravity => antigravity_files(root) }
     let out = ""
-    for path in databases {
+    for path in indexes {
         for one in [path.clone(), "$path-wal"] {
             if std.sys.Fs.exists(one)? {
                 let stat = std.sys.Fs.stat(one)?
