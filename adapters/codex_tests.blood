@@ -59,7 +59,7 @@ fn turns(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.
     let out: Vec<str> = []
     s.each_record() { r =>
         if r is .Message { id, session_id, role, origin, body, .. } {
-            out.push("${sessions.lookup(session_id) ?? ""}/${name(role)}/${name(origin)}/${kinds.lookup(id) ?? ""}/$body")
+            out.push("${sessions.get_cloned(session_id) ?? ""}/${name(role)}/${name(origin)}/${kinds.get_cloned(id) ?? ""}/$body")
         }
     }?
     out.sort()

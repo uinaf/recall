@@ -30,12 +30,12 @@ priv fn scan_claude(mut s: store.Store, source_id: str, home: str) -> Scan needs
             scan.gap(id, .Foreign)
             continue
         }
-        if chosen.lookup(id) is .Some(other) && other.len >= stat.len { continue }
+        if chosen.get_view(id) is .Some(other) && other.len >= stat.len { continue }
         chosen.insert(id.clone(), Transcript { path: entry.path.clone(), id: id.clone(), parent, len: stat.len, modified: stat.modified.ns })
     }
     let ids = chosen.keys()
     ids.sort()
-    for id in ids { if chosen.lookup(id) is .Some(file) {
+    for id in ids { if chosen.get_cloned(id) is .Some(file) {
         let _ = scan.transcript(mut s, source_id, CLAUDE_READER, file) { bytes => (try parse_transcript(bytes, source_id, file)).ok() }?
     } }
     scan

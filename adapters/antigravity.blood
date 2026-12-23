@@ -24,7 +24,7 @@ priv fn scan_antigravity(mut s: store.Store, source_id: str, home: str) -> Scan 
             scan.gap(id, .Foreign)
             continue
         }
-        let talk = talks.lookup(id) ?? Talk { workspace: "", parent: .None }
+        let talk = talks.get_cloned(id) ?? Talk { workspace: "", parent: .None }
         let typed = interactive.contains(id)
         let reader = "$ANTIGRAVITY_READER $typed ${talk.parent ?? "-"} ${std.json.encode(talk.workspace)}"
         let file = Transcript { path, id: id.clone(), parent: talk.parent.clone(), len: stat.len, modified: stat.modified.ns }
