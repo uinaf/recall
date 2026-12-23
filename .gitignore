@@ -1,3 +1,4 @@
 .blood/
 dist/
 native/vendor/
+package.lock
