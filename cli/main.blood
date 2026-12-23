@@ -166,7 +166,7 @@ priv fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sy
     let from = places(recover)?
     let why = ""
     let _ = try {
-        std.sys.Fs.make_dir_all(dir)?
+        private_folder(dir)?
         let s = store.Store.create("$dir/index.db")?
         defer s.close()
         for o in index.refresh(mut s, from, recover)? {
@@ -270,10 +270,17 @@ priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, s
 
 priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal } {
     if !std.sys.Fs.exists(path)? { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
-    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+    private_folder(dir)?
     let s = store.Store.create("$dir/index.db")?
     defer s.close()
     archive.restore(mut s, path)?
+}
+
+/// Makes `dir` for its owner only, and the folders above it when they are missing.
+priv fn private_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { return }
+    if std.path.parent_view(dir) is .Some(above) { std.sys.Fs.make_dir_all(above)? }
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
 }
 
 priv fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }

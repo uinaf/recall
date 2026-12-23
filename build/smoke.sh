@@ -152,3 +152,11 @@ chmod u+x "$home/broken/.codex"
 grep -q '"reason":"unreadable"' "$home/reply" || { cat "$home/reply" >&2; exit 1; }
 if grep -q '"next"' "$home/reply"; then echo "doctor repeats advice without access" >&2; exit 1; fi
 broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores restored folder access" >&2; exit 1; }
+
+mkdir "$home/clean"
+clean() { env -i HOME="$home/clean" "$bin" "$@"; }
+clean restore "$file" --to "$home/clean/.local/share/recall" >/dev/null
+[ "$(clean read "$asked" --workspace /demo --reply)" = "$(restored read "$asked" --workspace /demo --reply)" ] || { echo "a clean profile cannot restore into the default place" >&2; exit 1; }
+for private in "$home/clean/.local/share/recall" "$home/.local/share/recall"; do
+  [ -n "$(find "$private" -prune -perm 700)" ] || { echo "$private is not private" >&2; exit 1; }
+done
