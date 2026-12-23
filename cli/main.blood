@@ -154,7 +154,7 @@ priv fn set_or(name: str, fallback: str) -> str needs { std.sys.Env } {
 }
 
 /// The absolute folder that the variable `name` holds, or `below` in the home folder.
-fn folder_at(name: str, below: str) -> str needs { std.sys.Env } fails { Failed } {
+priv fn folder_at(name: str, below: str) -> str needs { std.sys.Env } fails { Failed } {
     if std.sys.Env.var(name) is .Some(dir) && dir.starts_with("/") { return dir }
     "${home()?}/$below"
 }
