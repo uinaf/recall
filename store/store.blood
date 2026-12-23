@@ -55,8 +55,10 @@ pub fn Store.create(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fail
     }
     let db = sqlite.Db.open(path, .ReadWrite)?
     errdefer db.close()
+    if pragma(mut db, "page_count")? == 0 { sqlite.make_private(path)? }
     db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL")?
     migrate(mut db)?
+    let _ = committed(mut db)?
     let _ = db.query("PRAGMA journal_mode = WAL", [])?
     Store { db: move db, updating: false }
 }
@@ -72,7 +74,9 @@ pub fn Store.open(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fails 
         fail .NotRecall
     }
     if version > MIGRATIONS.len().to_i64() { fail .NewerSchema }
+    if version < 0 { fail .Corrupt }
     if version < MIGRATIONS.len().to_i64() { fail .Missing }
+    let _ = committed(mut db)?
     Store { db: move db, updating: false }
 }
 
@@ -82,11 +86,12 @@ pub fn Store.close(move s: Store) needs { sqlite.Native } {
 }
 
 /// The number of committed updates.
-pub fn Store.generation(mut s: Store) -> i64 needs { sqlite.Native } fails { sqlite.Error } { committed(mut s.db)? }
+pub fn Store.generation(mut s: Store) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } { committed(mut s.db)? }
 
-fn committed(mut db: sqlite.Db) -> i64 needs { sqlite.Native } fails { sqlite.Error } {
+fn committed(mut db: sqlite.Db) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let rows = db.query("SELECT generation FROM state", [])?
-    if rows[0][0] is .Int(n) { n } else { 0 }
+    if rows.len() != 1 { fail .Corrupt }
+    int(rows[0][0])?
 }
 
 /// Runs `body` as the only writer and commits a new generation. If `body` fails, nothing changes.

@@ -50,6 +50,12 @@ pub fn Db.close(move db: Db) needs { Native } {
     assert code == 0
 }
 
+/// Lets only the owner of `path` read or write it. SQLite gives its side files the same mode.
+pub fn make_private(path: str) needs { Native } fails { Error } {
+    let code = provide { std.mem.Arena } { Native.chmod(c_text(path)?, 0o600) }
+    if code != 0 { fail misuse("cannot restrict the file mode") }
+}
+
 /// Runs one or more statements and discards any rows.
 pub fn Db.exec(mut db: Db, sql: str) needs { Native } fails { Error } {
     let code = provide { std.mem.Arena } { Native.exec(db.raw, c_text(sql)?, .None, .None, .None) }

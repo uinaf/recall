@@ -13,6 +13,11 @@ fn moment(x: Option<i64>) -> sqlite.Value {
     match x { .Some(n) => .Int(n), .None => .Null }
 }
 
+fn position(n: u64) -> sqlite.Value fails { Problem } {
+    if n > contract.MAX_COUNT { fail .Corrupt }
+    .Int(n.to_i64())
+}
+
 fn write(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let done = try { let _ = db.query(sql, params)? }
     if done is .Err(e) {
@@ -96,13 +101,13 @@ ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, parent_id = exclud
     s.db.exec("RELEASE session")?
 }
 
-fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error } {
+fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let rows = s.db.query("""
 SELECT 1 FROM messages JOIN provenance ON message_id = id
 WHERE id = ? AND session_id = ? AND ordinal = ? AND role = ? AND origin = ? AND body = ? AND time_ms IS ?
   AND metadata = ? AND native_key = ? AND kind = ? AND partial = ?
 """, [
-        .Text(id.clone()), .Text(session_id.clone()), .Int(m.ordinal.to_i64()), wire(m.role), wire(m.origin),
+        .Text(id.clone()), .Text(session_id.clone()), position(m.ordinal)?, wire(m.role), wire(m.origin),
         .Text(m.body.clone()), moment(m.time_ms), .Text(m.metadata.clone()), .Text(m.native_key.clone()),
         wire(m.kind), .Int(if m.partial { 1 } else { 0 }),
     ])?
@@ -123,7 +128,7 @@ INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, metad
 ON CONFLICT(id) DO UPDATE SET ordinal = excluded.ordinal, role = excluded.role, origin = excluded.origin,
   body = excluded.body, time_ms = excluded.time_ms, metadata = excluded.metadata
 """, [
-        .Text(id.clone()), .Text(session_id.clone()), .Int(m.ordinal.to_i64()), wire(m.role), wire(m.origin),
+        .Text(id.clone()), .Text(session_id.clone()), position(m.ordinal)?, wire(m.role), wire(m.origin),
         .Text(m.body.clone()), moment(m.time_ms), .Text(m.metadata.clone()),
     ])?
 }

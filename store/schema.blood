@@ -59,8 +59,9 @@ fn migrate(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Prob
         let version = pragma(mut db, "user_version")?
         let owner = pragma(mut db, "application_id")?
         let fresh = db.query("SELECT 1 FROM sqlite_schema LIMIT 1", [])?.is_empty()
-        if !fresh && owner != APPLICATION_ID { fail .NotRecall }
+        if owner != APPLICATION_ID && (!fresh || owner != 0 || version != 0) { fail .NotRecall }
         if version > newest { fail .NewerSchema }
+        if version < 0 || fresh != (version == 0) { fail .Corrupt }
         for i in version..newest { db.exec(MIGRATIONS[i.to_u64()])? }
         db.exec("PRAGMA application_id = $APPLICATION_ID; PRAGMA user_version = $newest")?
     }?

@@ -180,6 +180,22 @@ fn collides(mut s: Store, messages: [Message]) -> bool needs { sqlite.Native } f
     hit
 }
 
+test "refuses an ordinal that SQLite cannot store" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("ordinal") { path => with_store(path) { mut s =>
+            seed(mut s)?
+            let before = dump(mut s)?
+            let refused = false
+            s.update() { mut s => s.append_session(session("a", .None), [message("9", contract.MAX_COUNT + 1, "Far")])? } catch {
+                Problem.Corrupt => { refused = true },
+                _ => ?,
+            }
+            assert refused
+            assert dump(mut s)? == before
+        }? }?
+    }
+}
+
 test "a collision keeps that session and lets the update continue" {
     provide { sqlite.Native, std.sys.Host } {
         in_temp("collision") { path => with_store(path) { mut s =>
@@ -263,6 +279,14 @@ test "opens only an index that recall owns and understands" {
             run_sql(path, "PRAGMA user_version = 99")?
             assert open_problem(path)? == .Some(.NewerSchema)
             assert create_problem(path)? == .Some(.NewerSchema)
+            run_sql(path, "PRAGMA user_version = -1")?
+            assert open_problem(path)? == .Some(.Corrupt)
+            assert create_problem(path)? == .Some(.Corrupt)
+            run_sql(path, "PRAGMA user_version = 1; DELETE FROM state")?
+            assert open_problem(path)? == .Some(.Corrupt)
+            assert create_problem(path)? == .Some(.Corrupt)
+            run_sql("$path.empty", "PRAGMA user_version = 1")?
+            assert create_problem("$path.empty")? == .Some(.NotRecall)
             run_sql("$path.other", "CREATE TABLE mine(x)")?
             assert open_problem("$path.other")? == .Some(.NotRecall)
             assert create_problem("$path.other")? == .Some(.NotRecall)
@@ -270,14 +294,19 @@ test "opens only an index that recall owns and understands" {
     }
 }
 
-test "a new index is private to its owner" {
+test "an index is private to its owner even in an existing empty file" {
     provide { sqlite.Native, std.sys.Host } {
-        in_temp("private") { path => with_store(path) { mut s =>
-            seed(mut s)?
-            for suffix in ["", "-wal", "-shm"] {
-                assert std.sys.Fs.stat("$path$suffix")?.mode & 0o777 == 0o600
-            }
-        }? }?
+        in_temp("private") { path =>
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644)?
+            std.sys.Fs.close(move fd)?
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o644
+            with_store(path) { mut s =>
+                seed(mut s)?
+                for suffix in ["", "-wal", "-shm"] {
+                    assert std.sys.Fs.stat("$path$suffix")?.mode & 0o777 == 0o600
+                }
+            }?
+        }?
     }
 }
 

@@ -115,6 +115,8 @@ test "refuses records that are not in canonical form" {
         let ok = archive()?
         assert read_resealed(edited(ok, 6, "\"ordinal\":4", "\"ordinal\": 4")) == refused(6, .Malformed)
         assert read_resealed(edited(ok, 6, "\"ordinal\":4", "\"ordinal\":-4")) == refused(6, .Malformed)
+        assert read_resealed(edited(ok, 6, "\"ordinal\":4", "\"ordinal\":9223372036854775808")) == refused(6, .Malformed)
+        assert read_resealed(edited(ok, 1, "\"generation\":8", "\"generation\":9223372036854775808")) == refused(1, .Malformed)
         assert read_resealed(edited(ok, 6, "\"ordinal\":4", "\"ordinal\":4,\"ordinal\":4")) == refused(6, .Malformed)
         assert read_resealed(edited(ok, 6, "\"ordinal\":4", "\"ordinal\":4,\"new\":1")) == refused(6, .Malformed)
         assert read_resealed(edited(ok, 6, "\"ordinal\":4,", "")) == refused(6, .Malformed)

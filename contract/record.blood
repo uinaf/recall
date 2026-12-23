@@ -3,6 +3,9 @@ namespace contract
 
 pub const VERSION: u32 = 1
 
+/// The largest ordinal or generation, because SQLite integers are signed.
+pub const MAX_COUNT: u64 = 9223372036854775807
+
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")
 pub enum SessionOrigin { Root, Child, Unknown }
@@ -60,6 +63,8 @@ pub fn Record.decode(line: str) -> Option<Record> {
     let record = std.json.decode<Record>(line) catch { std.json.Bad { .. } => return .None }
     if record.encode() != line { return .None }
     if record is .Message { metadata, .. } && !metadata.starts_with("{") { return .None }
+    if record is .Message { ordinal, .. } && ordinal > MAX_COUNT { return .None }
+    if record is .Header { generation, .. } && generation > MAX_COUNT { return .None }
     .Some(record)
 }
 

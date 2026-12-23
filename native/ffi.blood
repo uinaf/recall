@@ -38,4 +38,5 @@ pub extern service Native {
     priv fn column_text(stmt: RawStmt, index: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
     priv fn column_bytes(stmt: RawStmt, index: i32) -> i32 = "sqlite3_column_bytes"
     priv fn copy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, len: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy"
+    priv fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
 }
