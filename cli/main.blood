@@ -343,8 +343,8 @@ priv fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails {
     try {
         out.index = match index.freshness(mut s, from)? { .Current => .Current, .Stale(_) => .Stale, .Incomplete => .Incomplete }
         for source in s.sources()? { out.sources.push(status(source)?) }
+        if !index.worth_running(mut s, from)? { out.next = .None }
     } catch { _ => fail Failed { code: .Internal } }
-    if out.index == .Current { out.next = .None }
     std.json.encode(out)
 }
 

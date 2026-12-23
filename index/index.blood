@@ -146,12 +146,26 @@ pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqli
         let .Some(root) = source.root else { continue }
         let .Some(read) = source.read_ms else { return .Incomplete }
         let since: Option<i64> = if source.gaps != "[]" { .Some(source.complete_ms ?? read) } else {
-            let same = adapters.Provider.from_name(source.provider) is .Some(p) && p.fingerprint(root)? == source.fingerprint
-            if same { .None } else { .Some(read) }
+            if moved_on(source, root)? { .Some(read) } else { .None }
         }
         if since is .Some(ms) && ms < (oldest ?? std.i64.MAX) { oldest = .Some(ms) }
     }
     if oldest is .Some(ms) { .Stale(ms) } else { .Current }
+}
+
+/// Whether another run could change the index. A source that recall failed to read stays that way
+/// until its files change.
+pub fn worth_running(mut s: store.Store, places: [Wanted]) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+    let sources = s.sources()?
+    if sources.is_empty() || !covers(sources, places)? { return true }
+    for source in sources { if source.root is .Some(root) && moved_on(source, root)? { return true } }
+    false
+}
+
+/// Whether the files below `root` differ from what the last run saw.
+priv fn moved_on(source: store.Source, root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(provider) = adapters.Provider.from_name(source.provider) else { return true }
+    provider.fingerprint(root)? != source.fingerprint
 }
 
 priv const UNCOVERED: [(str, str); 3] = [

@@ -115,8 +115,11 @@ test "an unsupported source blocks completeness and leaves the other one alone" 
             assert first[0].scan.gaps == [adapters.Gap { session: "", reason: .Unsupported }]
             assert first[1].scan == adapters.Scan { changed: 1 }
             assert freshness(mut s, [])? == .Incomplete
+            assert !worth_running(mut s, both(opencode, codex))?
+            assert worth_running(mut s, [Wanted { provider: .ClaudeCode, root: "$codex/sessions" }])?
             assert !find(s.sources()?, "opencode")?.complete()
             change(opencode, "ALTER TABLE future_part RENAME TO session_part")?
+            assert worth_running(mut s, both(opencode, codex))?
             let _ = run(mut s, both(opencode, codex))?
             assert freshness(mut s, [])? == .Current
             std.sys.Fs.write(opencode, std.bytes.of_str("not a database, and long enough to have a header"))?
