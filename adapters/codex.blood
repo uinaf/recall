@@ -151,13 +151,8 @@ fn scan_rollout(mut s: store.Store, mut scan: Scan, source_id: str, file: Found)
         scan.unchanged += 1
         return true
     }
-    let first = std.sys.Fs.lstat(file.path) ?? std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
-    let bytes = std.sys.Fs.read(file.path) catch { std.sys.IoError { .. } => {
-        scan.gap(file.id, .Unreadable)
-        return true
-    } }
-    let last = std.sys.Fs.lstat(file.path) ?? first
-    if !grew(first, last) {
+    let read = read_whole(file.path)
+    let .Some(bytes) = read else {
         scan.gap(file.id, .Unreadable)
         return true
     }
@@ -189,12 +184,6 @@ fn scan_rollout(mut s: store.Store, mut scan: Scan, source_id: str, file: Found)
     if messages.is_empty() { return false }
     scan.commit(mut s, session, messages, "$cursor${messages.len()}")?
     true
-}
-
-/// Whether a file that was read between two looks is one whole file: untouched, or only appended to.
-fn grew(first: std.sys.Stat, last: std.sys.Stat) -> bool {
-    first.kind == .File && last.kind == .File && first.inode == last.inode && first.dev == last.dev && last.len >= first.len
-        && (last.len > first.len || last.modified == first.modified)
 }
 
 /// The thread in `src`. A last line without its line feed is still being written and is left out.
@@ -470,13 +459,8 @@ fn rollout_id(path: str) -> Option<str> {
     if stem.len() < 42 { return .None }
     let end = stem.len() - 6
     if stem[end..] != std.bytes.of_str(".jsonl") { return .None }
-    let bytes = stem[end - 36..end]
-    for i in 0..36 {
-        let dash = i == 8 || i == 13 || i == 18 || i == 23
-        let hex = bytes[i] >= 48 && bytes[i] <= 57 || bytes[i] >= 97 && bytes[i] <= 102
-        if if dash { bytes[i] != 45 } else { !hex } { return .None }
-    }
-    .Some(std.text.from_utf8_lossy(bytes))
+    let id = std.text.from_utf8_lossy(stem[end - 36..end])
+    if is_uuid(id) { .Some(id) } else { .None }
 }
 
 fn last_part(s: str, separator: str) -> str {

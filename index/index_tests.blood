@@ -265,8 +265,8 @@ test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>
             assert uncovered(codex)? == []
-            std.sys.Fs.make_dir_all("$codex/.claude/projects")?
-            assert uncovered(codex)? == [contract.Uncovered { provider: "claude_code", path: "$codex/.claude/projects" }]
+            std.sys.Fs.make_dir_all("$codex/.cursor/projects")?
+            assert uncovered(codex)? == [contract.Uncovered { provider: "cursor", path: "$codex/.cursor/projects" }]
         }?
     }
 }

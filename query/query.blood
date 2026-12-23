@@ -38,10 +38,15 @@ pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Vec<contract.R
     s.lookup() { mut s => ranked(mut s, scope, expression)? }?
 }
 
-/// The text table is temporary, so ending the lookup drops it.
+/// The text table is temporary, so ending the lookup drops it. A forked session repeats earlier
+/// prompts with their time, and only one copy counts.
 fn ranked(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     let _ = s.ask("CREATE VIRTUAL TABLE temp.prompts USING fts5(body, tokenize = 'porter unicode61')", [])?
-    let _ = s.ask("INSERT INTO temp.prompts(rowid, body) SELECT m.key, m.body $VISIBLE", scope.params())?
+    let _ = s.ask("""
+INSERT INTO temp.prompts(rowid, body) SELECT key, body FROM (
+  SELECT m.key, m.body, min(m.id) $VISIBLE GROUP BY m.body, coalesce(m.time_ms, m.id)
+)
+""", scope.params())?
     let out: Vec<contract.Reference> = []
     for row in s.ask("""
 SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms

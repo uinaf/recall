@@ -146,6 +146,8 @@ test "matches word stems and orders by rank, then newest" {
             assert ids(search(mut s, demo(false), "GÜNLÜĞÜ")?) == [LAST]
             say(mut s, LAST, "Keep the index local?")?
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED, LAST]
+            change(mut s, "UPDATE messages SET time_ms = 1767348000000 WHERE id = ?", [.Text(LAST)])?
+            assert ids(search(mut s, demo(false), "index local")?) == [LAST]
         }?
     }
 }
