@@ -27,9 +27,9 @@ priv fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
     std.json.decode<T>(quoted) catch { std.json.Bad { .. } => fail .Corrupt }
 }
 
-/// Passes the committed content to `visit` in archive order, without a trailer. Every record comes
-/// from the same generation, even while another process writes.
-pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } requires !s.updating {
+/// Passes the content to `visit` in archive order, without a trailer. Every record comes from the same
+/// generation, even while another process writes. Inside an update that is the uncommitted one.
+pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } {
     s.db.exec("SAVEPOINT records")?
     defer { let _ = try s.db.exec("RELEASE records") }
     let sources: Vec<str> = []
