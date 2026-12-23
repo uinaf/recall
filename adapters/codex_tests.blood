@@ -270,6 +270,94 @@ test "a returning rollout replaces its recovered copy under the same IDs" {
     }
 }
 
+/// A restored index has the messages and no cursor.
+fn forget_cursor(mut s: store.Store, id: str) needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    s.update() { mut s => s.put_checkpoint("local-1", id, "")? }?
+}
+
+fn sent_as(ordinal: u64, role: str, body: str) -> str {
+    "{\"ordinal\":$ordinal,\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"$role\",\"content\":[{\"text\":${quoted(body)}}]}}\n"
+}
+
+test "a restored thread gives way only to a rollout that reaches as far" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let path = rollout(home, LIVE)
+            put(path, live())?
+            let _ = scan_home(mut s, home, Options {})?
+            forget_cursor(mut s, LIVE)?
+            put(path, "${meta(LIVE, "")}${asked(2, "i1", "Keep the index local?")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { gaps: [Gap { session: LIVE, reason: .Shrunk }] }
+            std.sys.Fs.remove(path)?
+            assert scan_home(mut s, home, Options { recover: true })?.gaps == []
+            assert only(turns(mut s)?, "1/") == native()
+            put(path, "${live()}${asked(6, "i5", "And backups?")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 1 }
+            assert only(turns(mut s)?, "1/").len() == 4
+        }?
+    }
+}
+
+test "a new reader may find fewer messages in a rollout that grew, not in one that was cut" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let path = rollout(home, LIVE)
+            put(path, live())?
+            let _ = scan_home(mut s, home, Options {})?
+            let extra: Vec<store.Message> = []
+            for i in 10u64..14 { extra.push(store.Message { native_key: "old-$i", ordinal: i, role: .Tool, origin: .Original, body: "", time_ms: .None, metadata: "{}", kind: .Native, partial: false }) }
+            let session = store.Session { source_id: "local-1", native_id: LIVE, workspace: "/demo", parent_native_id: .None, origin: .Root }
+            let cursor = (s.checkpoint("local-1", LIVE)? ?? "").replace(ROLLOUT_READER, "rollout-0")
+            s.update() { mut s =>
+                s.append_session(session, extra)?
+                s.put_checkpoint("local-1", LIVE, cursor)?
+            }?
+            put(path, "${meta(LIVE, "")}${asked(2, "i1", "Keep the index local?")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { gaps: [Gap { session: LIVE, reason: .Shrunk }] }
+            put(path, "${live()}${asked(6, "i5", "And backups?")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 1 }
+            assert turns(mut s)?.len() == 4
+        }?
+    }
+}
+
+test "a rollout without prompts does not replace recovered ones" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let recover = Options { recover: true }
+            let _ = scan_home(mut s, home, recover)?
+            put(rollout(home, LIVE), "${meta(LIVE, "")}${sent_as(1, "assistant", "Yes.")}")?
+            assert scan_home(mut s, home, recover)?.gaps == [Gap { session: LIVE, reason: .Shrunk }]
+            assert only(turns(mut s)?, "1/") == recovered()
+        }?
+    }
+}
+
+test "finds a prompt that Codex only sent to the model" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let talk = "${sent_as(1, "user", "# AGENTS.md instructions for /demo")}${sent_as(2, "user", "<environment_context>")}${sent_as(3, "user", "Check it")}${sent_as(4, "assistant", "Done.")}"
+            put(rollout(home, CHILD), "${meta(CHILD, ",\"thread_source\":\"subagent\"")}$talk")?
+            put(rollout(home, LIVE), "${meta(LIVE, "")}$talk")?
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 2 }
+            assert turns(mut s)? == [
+                "1/assistant/original/native/Done.", "1/user/unknown/native/Check it",
+                "2/assistant/original/native/Done.", "2/user/synthetic/native/Check it",
+            ]
+        }?
+    }
+}
+
+test "recovery refuses a thread whose rollout has another ID" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            change("$home/state_5.sqlite", "UPDATE threads SET rollout_path = replace(rollout_path, '000000000001.jsonl', '000000000009.jsonl') WHERE id LIKE '%1'")?
+            assert scan_home(mut s, home, Options { recover: true })?.gaps == [Gap { session: LIVE, reason: .Malformed }]
+            assert only(turns(mut s)?, "9/") == []
+        }?
+    }
+}
+
 test "exclusions hold for live and recovered threads through an alias" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>

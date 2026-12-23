@@ -10,13 +10,11 @@ priv enum Settled { Yes, Empty }
 /// Brings the session in `file` up to date. `reader` is part of the cursor: change it when `parse`
 /// must produce different records for the same file. `parse` returns nothing for a damaged file.
 ///
-/// An agent only appends, so a file with fewer messages than the index holds is a gap. Only a new
-/// `reader` may find fewer, and only in the file that the last one read.
+/// An agent only appends, so a file that no longer covers what the index holds is a gap.
 fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: str, file: Transcript, parse: [u8] -> Option<(store.Session, Vec<store.Message>)>) -> Settled needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
-    let state = " ${file.len} ${file.modified} ${file.path}\n"
-    let cursor = "$reader$state"
+    let cursor = "$reader ${file.len} ${file.modified} ${file.path}\n"
     let before = s.checkpoint(source_id, file.id)? ?? ""
-    if before.starts_with(cursor) {
+    if before == cursor {
         scan.unchanged += 1
         return .Yes
     }
@@ -28,14 +26,33 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
         scan.gap(file.id, .Malformed)
         return .Yes
     }
-    let held = if before.contains(state) { "0" } else { last_part(before, "\n") }
-    if messages.len() < (std.text.parse_u64(held) ?? 0) {
+    let held = s.held(source_id, file.id)?
+    let whole = if before.starts_with("$reader ") { messages.len() >= held.count } else { appended(before, file) || covers(messages, held) }
+    if !whole {
         scan.gap(file.id, .Shrunk)
         return .Yes
     }
     if messages.is_empty() { return .Empty }
-    scan.commit(mut s, session, messages, "$cursor${messages.len()}")?
+    scan.commit(mut s, session, messages, cursor)?
     .Yes
+}
+
+/// Whether `file` is the one behind the cursor `before` and is not shorter now. Then another reader
+/// may find fewer messages in it.
+priv fn appended(before: str, file: Transcript) -> bool {
+    let rest = before.strip_suffix(" ${file.path}\n") catch { std.NotFound { .. } => return false }
+    let state = std.text.rsplit_once(rest, " ") catch { std.NotFound { .. } => return false }
+    (std.text.parse_u64(last_part(state.before, " ")) ?? std.u64.MAX) <= file.len
+}
+
+/// Whether `messages` reach as far as what the index holds, when no cursor can tell. This is the
+/// case after a restore. A cut transcript has lost its end. Recovered text has other keys, so there
+/// only a transcript without any prompt is refused.
+priv fn covers(messages: [store.Message], held: store.Held) -> bool {
+    for m in messages {
+        if held.last is .Some(key) { if m.native_key == key { return true } } else if m.role == .User { return true }
+    }
+    held.last is .None && !held.prompts
 }
 
 /// The JSON value on the line at `at`, which moves to the next line. A last line without its line
