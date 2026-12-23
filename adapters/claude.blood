@@ -1,7 +1,7 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-priv const CLAUDE_READER: str = "claude-4"
+priv const CLAUDE_READER: str = "claude-5"
 
 /// Larger embedded files are left out of the index. A marker keeps their type and size.
 priv const MAX_EMBEDDED: u64 = 4096

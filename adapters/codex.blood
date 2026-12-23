@@ -1,7 +1,7 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-priv const ROLLOUT_READER: str = "rollout-3"
+priv const ROLLOUT_READER: str = "rollout-4"
 priv const HISTORY_READER: str = "history-1"
 
 priv const MAX_ROLLOUT: u64 = 1073741824
