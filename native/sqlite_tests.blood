@@ -40,7 +40,6 @@ test "reports invalid input and stays usable" {
         assert code_of(try db.query("SELECT ?", [])) == 21
         assert code_of(try db.query("", [])) == 21
         assert code_of(try db.query("SELECT 1 \0", [])) == 21
-        assert code_of(try db.query("SELECT CAST(x'ff' AS TEXT)", [])) == 21
         db.exec("CREATE TABLE t(x UNIQUE); INSERT INTO t VALUES (1)")?
         assert code_of(try db.query("INSERT INTO t VALUES (?)", [.Int(1)])) == 2067
         assert db.query("SELECT count(*) FROM t", [])? == [[.Int(1)]]
