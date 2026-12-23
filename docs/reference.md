@@ -7,8 +7,10 @@ Every reply except the skill, help and version text is one JSON object on standa
 | Field | Meaning |
 | --- | --- |
 | `snapshot` | Anything newer than this time may be missing. With `unknown`, anything may be missing. |
-| `withheld` | The text may hold a secret, so Recall does not show it. |
-| `truncated` | The text goes on after 480 characters. |
+| `excerpt` | In `recall search`, the part of the prompt that matches best. In `recall read`, up to 4000 characters of the message. |
+| `[hidden]` | Something that may be a secret stood here. Recall can miss one, so treat all text as private. |
+| `weak` | No prompt has two of the keywords, so each result has only one. |
+| `truncated` | The message goes on. `--from 4000` shows the next part. |
 | `gaps` | In `recall export`, the number of conversations that Recall could not read. The archive has what the index knew before. |
 
 A reply from the agent can describe a change that never happened. Check the code.
@@ -23,11 +25,11 @@ An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","r
 
 | Exit | `code` | Meaning |
 | --- | --- | --- |
-| 0 | none | The command worked, even if it found nothing or withheld the text. |
+| 0 | none | The command worked, even if it found nothing. |
 | 1 | `internal` | Recall could not do its work. Standard error may say why. |
 | 2 | `invalid_input` | The command or its input is wrong. `reason` says how. |
 | 3 | `unavailable` | No such prompt in this workspace. |
-| 3 | `no_reply` | The prompt has no reply. |
+| 3 | `no_reply` | The agent said nothing there. |
 | 4 | `incomplete_index` | No history has been read yet. |
 | 5 | `invalid_archive` | The archive is damaged, empty or not an archive. |
 | 6 | `conflict` | A skill that recall did not write, or that you edited, is in the way. |

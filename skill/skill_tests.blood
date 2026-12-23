@@ -22,7 +22,7 @@ test "installs once, updates its own copy and keeps edits" {
             write(path, "$older\n${seal(older)}")?
             assert inspect(path)? == .Outdated
             assert install(path)? == .Current
-            for edited in [file().replace("Search once", "Search twice"), "${file()}Mine\n"] {
+            for edited in [file().replace("# Recall", "# My recall"), "${file()}Mine\n"] {
                 write(path, edited)?
                 assert install(path)? == .Edited
                 assert std.sys.Fs.read_text(path)? == edited

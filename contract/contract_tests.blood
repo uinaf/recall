@@ -181,14 +181,15 @@ test "encodes the shared replies" {
     provide { std.sys.Host } {
         let id = "ma5612005b1fe4107"
         let reference = Reference {
-            id: id.clone(), session: "s2", source: "codex", index: 4, date: .Some("2026-01-02T10:00:00Z"),
+            id: id.clone(), session: "s2", source: "codex", index: 4, date: .Some("2026-01-02T10:00:00Z"), excerpt: "Keep the index local?",
         }
-        assert std.json.encode(SearchReply { results: [reference] }) == fixture("search.json")?.trim()
+        assert std.json.encode(SearchReply { results: [reference.clone()] }) == fixture("search.json")?.trim()
+        assert std.json.encode(SearchReply { results: [reference], weak: .Some(true) }) == fixture("search-weak.json")?.trim()
         assert std.json.encode(SearchReply { results: [] }) == fixture("search-empty.json")?.trim()
         assert std.json.encode(SearchReply { results: [], snapshot: .Some("2026-01-02T10:00:00Z") }) == fixture("search-stale.json")?.trim()
-        assert std.json.encode(ReadReply { id: id.clone(), excerpt: .Some("Keep the index local?") }) == fixture("read.json")?.trim()
-        assert std.json.encode(ReadReply { id: id.clone(), excerpt: .Some("Yes. Use SQLite.") }) == fixture("read-reply.json")?.trim()
-        assert std.json.encode(ReadReply { id: id.clone(), withheld: .Some(true) }) == fixture("read-withheld.json")?.trim()
+        assert std.json.encode(ReadReply { id: id.clone(), excerpt: "Keep the index local?" }) == fixture("read.json")?.trim()
+        assert std.json.encode(ReadReply { id: id.clone(), excerpt: "Yes. Use SQLite." }) == fixture("read-reply.json")?.trim()
+        assert std.json.encode(ReadReply { id: id.clone(), excerpt: "The password is [hidden]." }) == fixture("read-hidden.json")?.trim()
         assert std.json.encode(ErrorReply { error: Problem { code: .IncompleteIndex, next: .Some("recall doctor") } }) == fixture("error-incomplete-index.json")?.trim()
         assert std.json.encode(ErrorReply { error: Problem { code: .Unavailable } }) == fixture("error-unavailable.json")?.trim()
         assert std.json.encode(ErrorReply { error: Problem { code: .InvalidInput, reason: .Some(.TooManyKeywords) } }) == fixture("error-too-many-keywords.json")?.trim()
