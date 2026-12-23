@@ -143,7 +143,7 @@ priv const CASS_INJECTED: [str; 6] = ["# AGENTS", "[Image", "[Workflow harness",
 priv fn cass_prompt(extra: str, said: str) -> (contract.Role, contract.MessageOrigin, str) {
     let json = std.json.Cursor.new(std.bytes.of_str(extra))
     let typed = without_reminders(said)
-    let origin = author(json, typed) ?? .Unknown
+    let origin = author(json, json.str_or("entrypoint", "") ?? "", typed) ?? .Unknown
     let recorded = (json.opt_field("origin") ?? .None) is .Some(_) || (json.opt_field("promptSource") ?? .None) is .Some(_)
     if !recorded { for start in CASS_INJECTED { if typed.starts_with(start) && !typed.starts_with("<USER_REQUEST>") { origin = .Synthetic } } }
     if origin == .Synthetic { (.System, origin, said.clone()) } else { (.User, origin, typed) }
