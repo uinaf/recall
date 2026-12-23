@@ -100,6 +100,7 @@ pub struct DoctorReply {
     pub index: IndexState
     pub sources: Vec<SourceStatus>
     pub uncovered: Vec<Uncovered>
+    /// Absent when running it again cannot help.
     @std.Json(omit_empty) pub next: Option<str> = .None
 }
 

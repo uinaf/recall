@@ -124,3 +124,31 @@ expect 5 "$(error invalid_archive)" restore "$home/changed" --to "$home/other"
 
 run restore fixtures/archive/cass-v3.jsonl --to "$home/cass" >/dev/null
 [ "$(echo 'index local' | env -i HOME="$home" RECALL_HOME="$home/cass" "$bin" search --workspace /demo | grep -c '"source":"claude_code"')" = 1 ] || { echo "a cass export lost a prompt" >&2; exit 1; }
+
+mkdir -p "$home/broken/.local/share/opencode"
+broken() { env -i HOME="$home/broken" "$bin" "$@" 2>/dev/null; }
+echo junk >"$home/broken/.local/share/opencode/opencode.db"
+chmod a-r "$home/broken/.local/share/opencode/opencode.db"
+broken index >/dev/null
+broken doctor >"$home/reply"
+grep -q '"index":"incomplete"' "$home/reply" || { echo "doctor hides a source that cannot be read" >&2; exit 1; }
+if grep -q '"next"' "$home/reply"; then echo "doctor repeats advice that cannot help" >&2; exit 1; fi
+chmod u+r "$home/broken/.local/share/opencode/opencode.db"
+broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores restored access" >&2; exit 1; }
+broken index >/dev/null
+if broken doctor | grep -q '"next"'; then echo "doctor repeats advice after a retry" >&2; exit 1; fi
+echo more >>"$home/broken/.local/share/opencode/opencode.db"
+broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores a source that changed" >&2; exit 1; }
+
+rm -rf "$home/broken"
+mkdir -p "$home/broken/.codex/sessions"
+echo x >"$home/broken/.codex/state_5.sqlite"
+broken index >/dev/null
+chmod a-x "$home/broken/.codex"
+broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores lost access" >&2; exit 1; }
+broken index >/dev/null || { echo "one source without access stops the run" >&2; exit 1; }
+broken doctor >"$home/reply"
+chmod u+x "$home/broken/.codex"
+grep -q '"reason":"unreadable"' "$home/reply" || { cat "$home/reply" >&2; exit 1; }
+if grep -q '"next"' "$home/reply"; then echo "doctor repeats advice without access" >&2; exit 1; fi
+broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores restored folder access" >&2; exit 1; }
