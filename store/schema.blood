@@ -1,0 +1,68 @@
+namespace store
+
+const APPLICATION_ID: i64 = 0x7265636c
+
+/// Entry `n` upgrades a database from schema version `n` to `n + 1`. Released entries never change.
+const MIGRATIONS: [str; 1] = ["""
+CREATE TABLE state(only INTEGER PRIMARY KEY CHECK (only = 1), generation INTEGER NOT NULL) STRICT;
+INSERT INTO state VALUES (1, 0);
+CREATE TABLE sources(
+  id TEXT PRIMARY KEY, provider TEXT NOT NULL, namespace TEXT NOT NULL UNIQUE, root TEXT
+) STRICT, WITHOUT ROWID;
+CREATE TABLE sessions(
+  id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id), native_id TEXT NOT NULL,
+  workspace TEXT NOT NULL, parent_id TEXT, origin TEXT NOT NULL,
+  UNIQUE (source_id, native_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX sessions_workspace ON sessions(workspace);
+CREATE TABLE messages(
+  key INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL REFERENCES sessions(id),
+  ordinal INTEGER NOT NULL, role TEXT NOT NULL, origin TEXT NOT NULL, body TEXT NOT NULL,
+  time_ms INTEGER, metadata TEXT NOT NULL,
+  UNIQUE (session_id, ordinal)
+) STRICT;
+CREATE TABLE provenance(
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, native_key TEXT NOT NULL,
+  kind TEXT NOT NULL, partial INTEGER NOT NULL,
+  PRIMARY KEY (message_id, native_key)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE checkpoints(
+  source_id TEXT NOT NULL REFERENCES sources(id), stream TEXT NOT NULL, cursor TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  PRIMARY KEY (source_id, stream)
+) STRICT, WITHOUT ROWID;
+CREATE VIRTUAL TABLE message_fts USING fts5(
+  body, content='messages', content_rowid='key', tokenize='porter unicode61'
+);
+CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO message_fts(rowid, body) VALUES (new.key, new.body);
+END;
+CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.key, old.body);
+END;
+CREATE TRIGGER messages_au AFTER UPDATE OF body ON messages BEGIN
+  INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.key, old.body);
+  INSERT INTO message_fts(rowid, body) VALUES (new.key, new.body);
+END;
+"""]
+
+fn pragma(mut db: sqlite.Db, name: str) -> i64 needs { sqlite.Native } fails { sqlite.Error } {
+    let rows = db.query("PRAGMA $name", [])?
+    if rows.len() == 1 && rows[0][0] is .Int(n) { n } else { 0 }
+}
+
+/// Brings `db` to the newest schema, or fails without changing it.
+fn migrate(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let newest = MIGRATIONS.len().to_i64()
+    if pragma(mut db, "user_version")? == newest && pragma(mut db, "application_id")? == APPLICATION_ID { return }
+    db.transaction() { mut db =>
+        let version = pragma(mut db, "user_version")?
+        let owner = pragma(mut db, "application_id")?
+        let fresh = db.query("SELECT 1 FROM sqlite_schema LIMIT 1", [])?.is_empty()
+        if owner != APPLICATION_ID && (!fresh || owner != 0 || version != 0) { fail .NotRecall }
+        if version > newest { fail .NewerSchema }
+        if version < 0 || fresh != (version == 0) { fail .Corrupt }
+        for i in version..newest { db.exec(MIGRATIONS[i.to_u64()])? }
+        db.exec("PRAGMA application_id = $APPLICATION_ID; PRAGMA user_version = $newest")?
+    }?
+}

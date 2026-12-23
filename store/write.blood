@@ -1,0 +1,159 @@
+namespace store
+
+const UNIQUE: i32 = 2067
+const PRIMARY_KEY: i32 = 1555
+
+fn wire<T: std.Json>(x: T) -> sqlite.Value { .Text(std.json.encode(x).replace("\"", "")) }
+
+fn optional(x: Option<str>) -> sqlite.Value {
+    match x { .Some(s) => .Text(s.clone()), .None => .Null }
+}
+
+fn moment(x: Option<i64>) -> sqlite.Value {
+    match x { .Some(n) => .Int(n), .None => .Null }
+}
+
+fn position(n: u64) -> sqlite.Value fails { Problem } {
+    if n > contract.MAX_COUNT { fail .Corrupt }
+    .Int(n.to_i64())
+}
+
+fn write(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let done = try { let _ = db.query(sql, params)? }
+    if done is .Err(e) {
+        if e.code == UNIQUE || e.code == PRIMARY_KEY { fail .Collision }
+        fail e
+    }
+}
+
+/// Adds a source or moves it to a new local `root`.
+pub fn Store.put_source(mut s: Store, id: str, provider: str, r#namespace: str, root: Option<str>) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    write(mut s.db, """
+INSERT INTO sources(id, provider, namespace, root) VALUES (?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, namespace = excluded.namespace, root = excluded.root
+""", [.Text(id.clone()), .Text(provider.clone()), .Text(r#namespace.clone()), optional(root)])?
+}
+
+/// Records how far `stream` has been read. It commits with the messages of the same update.
+pub fn Store.put_checkpoint(mut s: Store, source_id: str, stream: str, cursor: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    write(mut s.db, """
+INSERT INTO checkpoints(source_id, stream, cursor, generation) VALUES (?, ?, ?, (SELECT generation FROM state))
+ON CONFLICT(source_id, stream) DO UPDATE SET cursor = excluded.cursor, generation = excluded.generation
+""", [.Text(source_id.clone()), .Text(stream.clone()), .Text(cursor.clone())])?
+}
+
+pub fn Store.checkpoint(mut s: Store, source_id: str, stream: str) -> Option<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let rows = s.db.query("SELECT cursor FROM checkpoints WHERE source_id = ? AND stream = ?", [.Text(source_id.clone()), .Text(stream.clone())])?
+    if rows.len() == 1 && rows[0][0] is .Text(cursor) { .Some(cursor.clone()) } else { .None }
+}
+
+/// Makes `messages` the whole content of `session`. Unchanged messages are left untouched.
+///
+/// On `Collision` this session keeps its previous content and the update can continue.
+pub fn Store.replace_session(mut s: Store, session: Session, messages: [Message]) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    s.write_session(session, messages, true)?
+}
+
+/// Adds or updates `messages` and keeps every other message of `session`.
+///
+/// On `Collision` this session keeps its previous content and the update can continue.
+pub fn Store.append_session(mut s: Store, session: Session, messages: [Message]) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    s.write_session(session, messages, false)?
+}
+
+fn Store.write_session(mut s: Store, session: Session, messages: [Message], whole: bool) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    s.db.exec("SAVEPOINT session")?
+    errdefer { let _ = try s.db.exec("ROLLBACK TO session; RELEASE session") }
+    let session_id = session.id()
+    let parent: Option<str> = .None
+    if session.parent_native_id is .Some(native) {
+        parent = .Some(contract.derive_id("s", [session.source_id.clone(), native.clone()]))
+    }
+    write(mut s.db, """
+INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, parent_id = excluded.parent_id, origin = excluded.origin
+""", [
+        .Text(session_id.clone()), .Text(session.source_id.clone()), .Text(session.native_id.clone()),
+        .Text(session.workspace.clone()), optional(parent), wire(session.origin),
+    ])?
+    let ids: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for m in messages {
+        let id = m.id(session)
+        if !seen.insert(id.clone()) { fail .Collision }
+        ids.push(id)
+    }
+    let held = s.db.query("SELECT id FROM messages WHERE session_id = ?", [.Text(session_id.clone())])?
+    if whole {
+        for row in held {
+            if row[0] is .Text(id) && !seen.contains(id) {
+                write(mut s.db, "DELETE FROM messages WHERE id = ?", [.Text(id.clone())])?
+            }
+        }
+    }
+    let changed: Vec<u64> = []
+    for i in 0..messages.len() {
+        if s.holds(session_id, ids[i], messages[i])? { continue }
+        write(mut s.db, "UPDATE messages SET ordinal = -1 - ordinal WHERE id = ? AND ordinal >= 0", [.Text(ids[i].clone())])?
+        changed.push(i)
+    }
+    for i in changed { s.put_message(session_id, ids[i], messages[i])? }
+    s.db.exec("RELEASE session")?
+}
+
+fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let rows = s.db.query("""
+SELECT 1 FROM messages JOIN provenance ON message_id = id
+WHERE id = ? AND session_id = ? AND ordinal = ? AND role = ? AND origin = ? AND body = ? AND time_ms IS ?
+  AND metadata = ? AND native_key = ? AND kind = ? AND partial = ?
+""", [
+        .Text(id.clone()), .Text(session_id.clone()), position(m.ordinal)?, wire(m.role), wire(m.origin),
+        .Text(m.body.clone()), moment(m.time_ms), .Text(m.metadata.clone()), .Text(m.native_key.clone()),
+        wire(m.kind), .Int(if m.partial { 1 } else { 0 }),
+    ])?
+    !rows.is_empty()
+}
+
+fn Store.put_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    s.insert_message(session_id, id, m)?
+    write(mut s.db, "DELETE FROM provenance WHERE message_id = ?", [.Text(id.clone())])?
+    s.insert_provenance(id, m.native_key, m.kind, m.partial)?
+}
+
+fn Store.insert_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let owner = s.db.query("SELECT 1 FROM messages WHERE id = ? AND session_id != ?", [.Text(id.clone()), .Text(session_id.clone())])?
+    if !owner.is_empty() { fail .Collision }
+    write(mut s.db, """
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET ordinal = excluded.ordinal, role = excluded.role, origin = excluded.origin,
+  body = excluded.body, time_ms = excluded.time_ms, metadata = excluded.metadata
+""", [
+        .Text(id.clone()), .Text(session_id.clone()), position(m.ordinal)?, wire(m.role), wire(m.origin),
+        .Text(m.body.clone()), moment(m.time_ms), .Text(m.metadata.clone()),
+    ])?
+}
+
+fn Store.insert_provenance(mut s: Store, message_id: str, native_key: str, kind: contract.ProvenanceKind, partial: bool) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    write(mut s.db, "INSERT INTO provenance(message_id, native_key, kind, partial) VALUES (?, ?, ?, ?)", [
+        .Text(message_id.clone()), .Text(native_key.clone()), wire(kind), .Int(if partial { 1 } else { 0 }),
+    ])?
+}
+
+/// Inserts one archive record with its original ID. Headers and trailers carry no content.
+pub fn Store.restore(mut s: Store, record: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    match record {
+        .Header { .. } | .Trailer { .. } => {}
+        .Source { id, provider, r#namespace } => s.put_source(id, provider, r#namespace, .None)?,
+        .Session { id, source_id, native_id, workspace, parent_id, origin } => write(mut s.db, """
+INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin) VALUES (?, ?, ?, ?, ?, ?)
+""", [
+            .Text(id.clone()), .Text(source_id.clone()), .Text(native_id.clone()), .Text(workspace.clone()),
+            optional(parent_id), wire(origin),
+        ])?,
+        .Message { id, session_id, ordinal, role, origin, body, time_ms, metadata } => s.insert_message(session_id, id, Message {
+            native_key: "", ordinal, role, origin, body: body.clone(), time_ms, metadata: metadata.clone(),
+            kind: .Native, partial: false,
+        })?,
+        .Provenance { message_id, native_key, kind, partial } => s.insert_provenance(message_id, native_key, kind, partial)?,
+    }
+}

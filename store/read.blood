@@ -1,0 +1,58 @@
+namespace store
+
+fn text(v: sqlite.Value) -> str fails { Problem } {
+    match v { .Text(s) => s.clone(), _ => fail .Corrupt }
+}
+
+fn int(v: sqlite.Value) -> i64 fails { Problem } {
+    match v { .Int(n) => n, _ => fail .Corrupt }
+}
+
+fn natural(v: sqlite.Value) -> u64 fails { Problem } {
+    let n = int(v)?
+    if n < 0 { fail .Corrupt }
+    n.to_u64()
+}
+
+fn maybe_text(v: sqlite.Value) -> Option<str> fails { Problem } {
+    match v { .Null => .None, .Text(s) => .Some(s.clone()), _ => fail .Corrupt }
+}
+
+fn maybe_int(v: sqlite.Value) -> Option<i64> fails { Problem } {
+    match v { .Null => .None, .Int(n) => .Some(n), _ => fail .Corrupt }
+}
+
+fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
+    let quoted = std.json.encode(text(v)?)
+    std.json.decode<T>(quoted) catch { std.json.Bad { .. } => fail .Corrupt }
+}
+
+/// Passes the committed content to `visit` in archive order, without a trailer. Every record comes
+/// from the same generation, even while another process writes.
+pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } requires !s.updating {
+    s.db.exec("BEGIN")?
+    defer { let _ = try s.db.exec("ROLLBACK") }
+    let sources: Vec<str> = []
+    for row in s.db.query("SELECT id FROM sources ORDER BY id", [])? { sources.push(text(row[0])?) }
+    visit(.Header { v: contract.VERSION, generation: committed(mut s.db)?.to_u64(), sources })?
+    s.db.each("SELECT id, provider, namespace FROM sources ORDER BY id", []) { move row =>
+        visit(.Source { id: text(row[0])?, provider: text(row[1])?, r#namespace: text(row[2])? })?
+    }?
+    s.db.each("SELECT id, source_id, native_id, workspace, parent_id, origin FROM sessions ORDER BY id", []) { move row =>
+        visit(.Session {
+            id: text(row[0])?, source_id: text(row[1])?, native_id: text(row[2])?, workspace: text(row[3])?,
+            parent_id: maybe_text(row[4])?, origin: unwire(row[5])?,
+        })?
+    }?
+    s.db.each("SELECT id, session_id, ordinal, role, origin, body, time_ms, metadata FROM messages ORDER BY session_id, ordinal", []) { move row =>
+        visit(.Message {
+            id: text(row[0])?, session_id: text(row[1])?, ordinal: natural(row[2])?, role: unwire(row[3])?,
+            origin: unwire(row[4])?, body: text(row[5])?, time_ms: maybe_int(row[6])?, metadata: text(row[7])?,
+        })?
+    }?
+    s.db.each("SELECT message_id, native_key, kind, partial FROM provenance ORDER BY message_id, native_key", []) { move row =>
+        visit(.Provenance {
+            message_id: text(row[0])?, native_key: text(row[1])?, kind: unwire(row[2])?, partial: int(row[3])? != 0,
+        })?
+    }?
+}

@@ -1,0 +1,339 @@
+namespace store
+
+@derive(Copy)
+struct Halt { at: u64 }
+
+fn session(native: str, parent: Option<str>) -> Session {
+    Session {
+        source_id: "local-1", native_id: native.clone(), workspace: "/demo", parent_native_id: parent.clone(),
+        origin: if parent is .Some(_) { .Child } else { .Root },
+    }
+}
+
+fn message(key: str, ordinal: u64, body: str) -> Message {
+    Message {
+        native_key: key.clone(), ordinal, role: .User, origin: .Original, body: body.clone(), time_ms: .Some(1),
+        metadata: "{}", kind: .Native, partial: false,
+    }
+}
+
+/// Every archive line, after the full-text index is checked against the messages it covers.
+fn dump(mut s: Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let lines: Vec<str> = []
+    s.each_record() { r => lines.push(r.encode()) }?
+    lines
+}
+
+fn check_index(mut s: Store) needs { sqlite.Native } fails { sqlite.Error } {
+    s.db.exec("INSERT INTO message_fts(message_fts, rank) VALUES ('integrity-check', 1)")?
+}
+
+fn found(mut s: Store, term: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<str> = []
+    for row in s.db.query("SELECT native_key FROM message_fts JOIN messages ON key = message_fts.rowid JOIN provenance ON message_id = id WHERE message_fts MATCH ? ORDER BY session_id, ordinal", [.Text(term.clone())])? {
+        out.push(text(row[0])?)
+    }
+    out
+}
+
+fn bodies(mut s: Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<str> = []
+    s.each_record() { r => if r is .Message { ordinal, body, .. } { out.push("$ordinal $body") } }?
+    out
+}
+
+fn seed(mut s: Store) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    s.update() { mut s =>
+        s.put_source("local-1", "codex", "laptop", .Some("/home/demo"))?
+        s.replace_session(session("a", .None), [message("1", 0, "Keep the index local?"), message("2", 1, "And backups?")])?
+        s.put_checkpoint("local-1", "a.jsonl", "120")?
+    }?
+}
+
+fn in_temp(name: str, body: |str| -> () fails E) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-$name")?
+    defer { dir.close() ?? () }
+    body(dir.join("index.db")?)?
+}
+
+fn with_store(path: str, body: |mut Store| -> () fails E) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError, E } {
+    let s = Store.create(path)?
+    defer s.close()
+    body(mut s)?
+}
+
+fn total_changes(mut s: Store) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    int(s.db.query("SELECT total_changes()", [])?[0][0])?
+}
+
+test "a repeated scan writes only the generation, source, session and checkpoint rows" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("repeat") { path => with_store(path) { mut s =>
+            seed(mut s)?
+            let before = dump(mut s)?
+            let keys = s.db.query("SELECT key, id FROM messages ORDER BY key", [])?
+            let writes = total_changes(mut s)?
+            seed(mut s)?
+            assert total_changes(mut s)? - writes == 4
+            let after = dump(mut s)?
+            assert s.generation()? == 2
+            assert after.slice(1, after.len()) == before.slice(1, before.len())
+            assert s.db.query("SELECT key, id FROM messages ORDER BY key", [])? == keys
+            assert s.checkpoint("local-1", "a.jsonl")? == .Some("120")
+            check_index(mut s)?
+        }? }?
+    }
+}
+
+fn edit_until(mut s: Store, stop: u64) needs { sqlite.Native } fails { sqlite.Error, Problem, Halt } {
+    s.update() { mut s =>
+        if stop == 0 { fail Halt { at: 0 } }
+        s.put_source("local-2", "opencode", "laptop-2", .None)?
+        if stop == 1 { fail Halt { at: 1 } }
+        s.replace_session(session("a", .None), [message("2", 0, "Changed backups"), message("3", 1, "New")])?
+        if stop == 2 { fail Halt { at: 2 } }
+        s.append_session(session("b", .Some("a")), [message("1", 0, "Delegated")])?
+        if stop == 3 { fail Halt { at: 3 } }
+        s.put_checkpoint("local-1", "a.jsonl", "240")?
+        if stop == 4 { fail Halt { at: 4 } }
+    }?
+}
+
+test "a failure at any step leaves the previous generation" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("halt") { path => with_store(path) { mut s =>
+            seed(mut s)?
+            let before = dump(mut s)?
+            for stop in 0..5 {
+                let halted: Option<u64> = .None
+                edit_until(mut s, stop) catch { Halt { at } => { halted = .Some(at) }, _ => ? }
+                assert halted == .Some(stop)
+                assert dump(mut s)? == before
+                assert s.checkpoint("local-1", "a.jsonl")? == .Some("120")
+                assert found(mut s, "changed")? == []
+                check_index(mut s)?
+            }
+            edit_until(mut s, 5)?
+            assert bodies(mut s)?.len() == 3
+            assert s.checkpoint("local-1", "a.jsonl")? == .Some("240")
+            assert found(mut s, "changed")? == ["2"]
+            check_index(mut s)?
+        }? }?
+    }
+}
+
+fn reader_dump(path: str) -> Vec<str> needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError } {
+    let r = Store.open(path)?
+    defer r.close()
+    dump(mut r)?
+}
+
+test "readers see one whole generation while a writer works" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("readers") { path => with_store(path) { mut s =>
+            seed(mut s)?
+            let old = dump(mut s)?
+            s.update() { mut s =>
+                s.replace_session(session("a", .None), [message("9", 0, "Replaced")])?
+                assert reader_dump(path)? == old
+            }?
+            let new = dump(mut s)?
+            assert new != old
+            assert reader_dump(path)? == new
+            let r = Store.open(path)?
+            defer r.close()
+            let seen: Vec<str> = []
+            r.each_record() { record =>
+                if seen.is_empty() { edit_until(mut s, 5)? }
+                seen.push(record.encode())
+            }?
+            assert seen == new
+            assert dump(mut r)? != new
+        }? }?
+    }
+}
+
+test "restores the shared archive byte for byte" {
+    provide { sqlite.Native, std.sys.Host } {
+        let archive = std.sys.Fs.read_text("fixtures/common/archive-v1.jsonl")?
+        in_temp("restore") { path => with_store(path) { mut s =>
+            s.update() { mut s =>
+                for line in archive.lines() {
+                    if contract.Record.decode(line) is .Some(r) { s.restore(r)? }
+                }
+            }?
+            s.db.exec("UPDATE state SET generation = 8")?
+            let checker = contract.Checker.new()
+            let out = ""
+            s.each_record() { r => out.push(checker.write(r)?) }?
+            out.push(checker.write(checker.trailer())?)
+            checker.finish()?
+            assert out == archive
+            check_index(mut s)?
+        }? }?
+    }
+}
+
+fn collides(mut s: Store, messages: [Message]) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let hit = false
+    s.append_session(session("a", .None), messages) catch { Problem.Collision => { hit = true }, _ => ? }
+    hit
+}
+
+test "refuses an ordinal that SQLite cannot store" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("ordinal") { path => with_store(path) { mut s =>
+            seed(mut s)?
+            let before = dump(mut s)?
+            let refused = false
+            s.update() { mut s => s.append_session(session("a", .None), [message("9", contract.MAX_COUNT + 1, "Far")])? } catch {
+                Problem.Corrupt => { refused = true },
+                _ => ?,
+            }
+            assert refused
+            assert dump(mut s)? == before
+        }? }?
+    }
+}
+
+test "a collision keeps that session and lets the update continue" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("collision") { path => with_store(path) { mut s =>
+            seed(mut s)?
+            s.update() { mut s =>
+                assert collides(mut s, [message("1", 0, "x"), message("1", 1, "y")])?
+                assert collides(mut s, [message("1", 0, "Lost"), message("3", 1, "z")])?
+                assert !collides(mut s, [message("2", 1, "And backups?")])?
+                s.append_session(session("b", .None), [message("1", 0, "Other")])?
+            }?
+            assert bodies(mut s)?.len() == 3
+            assert found(mut s, "backup")? == ["2"]
+            assert found(mut s, "lost")? == []
+            assert found(mut s, "index")? == ["1"]
+            check_index(mut s)?
+        }? }?
+    }
+}
+
+test "a live message replaces its recovered copy under the same ID" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("recovered") { path => with_store(path) { mut s =>
+            let recovered = message("1", 0, "Partial")
+            recovered.kind = .Recovered
+            recovered.partial = true
+            s.update() { mut s =>
+                s.put_source("local-1", "codex", "laptop", .None)?
+                s.replace_session(session("a", .None), [recovered.clone()])?
+            }?
+            let id = message("1", 0, "").id(session("a", .None))
+            assert s.db.query("SELECT kind, partial FROM provenance WHERE message_id = ?", [.Text(id.clone())])? == [[.Text("recovered"), .Int(1)]]
+            s.update() { mut s => s.replace_session(session("a", .None), [message("1", 0, "Whole")])? }?
+            assert s.db.query("SELECT kind, partial FROM provenance WHERE message_id = ?", [.Text(id.clone())])? == [[.Text("native"), .Int(0)]]
+            assert found(mut s, "partial")? == []
+            assert found(mut s, "whole")? == ["1"]
+        }? }?
+    }
+}
+
+fn open_problem(path: str) -> Option<Problem> needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
+    let r = Store.open(path) catch {
+        Problem.Missing => return .Some(.Missing),
+        Problem.NotRecall => return .Some(.NotRecall),
+        Problem.NewerSchema => return .Some(.NewerSchema),
+        Problem.Collision => return .Some(.Collision),
+        Problem.Corrupt => return .Some(.Corrupt),
+        _ => ?,
+    }
+    r.close()
+    .None
+}
+
+fn create_problem(path: str) -> Option<Problem> needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
+    let r = Store.create(path) catch {
+        Problem.Missing => return .Some(.Missing),
+        Problem.NotRecall => return .Some(.NotRecall),
+        Problem.NewerSchema => return .Some(.NewerSchema),
+        Problem.Collision => return .Some(.Collision),
+        Problem.Corrupt => return .Some(.Corrupt),
+        _ => ?,
+    }
+    r.close()
+    .None
+}
+
+fn run_sql(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
+    let db = sqlite.Db.open(path, .Create)?
+    defer db.close()
+    db.exec(sql)?
+}
+
+test "opens only an index that recall owns and understands" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("schema") { path =>
+            assert open_problem(path)? == .Some(.Missing)
+            assert !std.sys.Fs.exists(path)?
+            std.sys.Fs.write(path, [])?
+            assert open_problem(path)? == .Some(.Missing)
+            assert create_problem(path)? == .None
+            assert open_problem(path)? == .None
+            run_sql(path, "PRAGMA user_version = 99")?
+            assert open_problem(path)? == .Some(.NewerSchema)
+            assert create_problem(path)? == .Some(.NewerSchema)
+            run_sql(path, "PRAGMA user_version = -1")?
+            assert open_problem(path)? == .Some(.Corrupt)
+            assert create_problem(path)? == .Some(.Corrupt)
+            run_sql(path, "PRAGMA user_version = 1; DELETE FROM state")?
+            assert open_problem(path)? == .Some(.Corrupt)
+            assert create_problem(path)? == .Some(.Corrupt)
+            run_sql("$path.empty", "PRAGMA user_version = 1")?
+            assert create_problem("$path.empty")? == .Some(.NotRecall)
+            run_sql("$path.other", "CREATE TABLE mine(x)")?
+            assert open_problem("$path.other")? == .Some(.NotRecall)
+            assert create_problem("$path.other")? == .Some(.NotRecall)
+        }?
+    }
+}
+
+test "an index is private to its owner even in an existing empty file" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("private") { path =>
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644)?
+            std.sys.Fs.close(move fd)?
+            with_store(path) { mut s =>
+                seed(mut s)?
+                for suffix in ["", "-wal", "-shm"] {
+                    assert std.sys.Fs.stat("$path$suffix")?.mode & 0o777 == 0o600
+                }
+            }?
+        }?
+    }
+}
+
+fn next(mut state: u64, bound: u64) -> u64 {
+    state = state * 48271 % 2147483647
+    state % bound
+}
+
+test "random edits, moves and deletions match a plain list" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("model") { path => with_store(path) { mut s =>
+            let state = seed + 1
+            s.update() { mut s => s.put_source("local-1", "codex", "laptop", .None)? }?
+            for _ in 0..25 {
+                let model: Vec<Message> = []
+                let start = next(mut state, 10)
+                for i in 0..10 {
+                    if next(mut state, 3) == 0 { continue }
+                    let key = (start + i * 3) % 10
+                    let ordinal = model.len() * (1 + next(mut state, 2)) + i * 20
+                    model.push(message("$key", ordinal, "word$key version${next(mut state, 3)}"))
+                }
+                s.update() { mut s => s.replace_session(session("a", .None), model)? }?
+                let want: Vec<str> = []
+                for m in model { want.push("${m.ordinal} ${m.body}") }
+                assert bodies(mut s)? == want
+                check_index(mut s)?
+            }
+        }? }?
+    }
+}

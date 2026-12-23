@@ -50,6 +50,12 @@ pub fn Db.close(move db: Db) needs { Native } {
     assert code == 0
 }
 
+/// Lets only the owner of `path` read or write it. SQLite gives its side files the same mode.
+pub fn make_private(path: str) needs { Native } fails { Error } {
+    let code = provide { std.mem.Arena } { Native.chmod(c_text(path)?, 0o600) }
+    if code != 0 { fail misuse("cannot restrict the file mode") }
+}
+
 /// Runs one or more statements and discards any rows.
 pub fn Db.exec(mut db: Db, sql: str) needs { Native } fails { Error } {
     let code = provide { std.mem.Arena } { Native.exec(db.raw, c_text(sql)?, .None, .None, .None) }
@@ -58,6 +64,13 @@ pub fn Db.exec(mut db: Db, sql: str) needs { Native } fails { Error } {
 
 /// Runs one statement with `?` parameters and returns every row.
 pub fn Db.query(mut db: Db, sql: str, params: [Value]) -> Vec<Vec<Value>> needs { Native } fails { Error } {
+    let rows: Vec<Vec<Value>> = []
+    db.each(sql, params) { move row => rows.push(move row) }?
+    rows
+}
+
+/// Runs one statement and passes each row to `visit` without collecting them.
+pub fn Db.each(mut db: Db, sql: str, params: [Value], visit: |move Vec<Value>| -> () fails E) needs { Native } fails { Error, E } {
     let stmt = RawStmt { addr: 0 }
     let code = provide { std.mem.Arena } {
         Native.prepare(db.raw, c_text(sql)?, -1, mut stmt, .None)
@@ -67,16 +80,23 @@ pub fn Db.query(mut db: Db, sql: str, params: [Value]) -> Vec<Vec<Value>> needs 
     if stmt.addr == 0 { fail misuse("empty statement") }
     if Native.bind_count(stmt).to_u64() != params.len() { fail misuse("wrong number of parameters") }
     for i in 0..params.len() { bind(db.raw, stmt, (i + 1).to_i32(), params[i])? }
-    let rows: Vec<Vec<Value>> = []
     loop {
         let step = Native.step(stmt)
         if step == DONE { break }
         if step != ROW { fail last_error(db.raw, step) }
         let row: Vec<Value> = []
         for i in 0..Native.column_count(stmt) { row.push(column(stmt, i)?) }
-        rows.push(move row)
+        visit(move row)?
     }
-    rows
+}
+
+/// Runs `body` in one immediate transaction. Any failure rolls every change back.
+pub fn Db.transaction<T>(mut db: Db, body: |mut Db| -> T from { body } fails E) -> T needs { Native } fails { Error, E } {
+    db.exec("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.exec("ROLLBACK") }
+    let out = body(mut db)?
+    db.exec("COMMIT")?
+    out
 }
 
 fn bind(db: RawDb, stmt: RawStmt, index: i32, value: Value) needs { Native } fails { Error } {

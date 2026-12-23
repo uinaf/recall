@@ -3,7 +3,7 @@ Package {
     caps: []
     test_caps: [.Env, .Fs]
     ffi: Ffi {
-        symbols: ["sqlite3_*", "memcpy"]
+        symbols: ["sqlite3_*", "memcpy", "chmod"]
         common: Link {
             c_sources: ["vendor/sqlite3.c"]
             c_flags: [
