@@ -91,7 +91,7 @@ pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Nativ
         }
         let messages = cass_messages(mut s, t)?
         s.replace_session(store.Session {
-            source_id, native_id: t.native_id.clone(), workspace: folders.get_cloned(t.workspace) ?? "", parent_native_id: t.parent.clone(), origin: t.origin,
+            source_id, native_id: t.native_id.clone(), workspace: folder(folders.get_cloned(t.workspace) ?? ""), parent_native_id: t.parent.clone(), origin: t.origin,
         }, messages)?
         counts.session += 1
         counts.message += messages.len()

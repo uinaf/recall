@@ -24,7 +24,7 @@ fn answered(ordinal: u64, id: str, body: str) -> str {
 }
 
 fn live() -> str {
-    let injected = "{\"timestamp\":\"2026-01-02T10:00:00.500Z\",\"ordinal\":1,\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md\"}]}}\n"
+    let injected = "{\"timestamp\":\"2026-01-02T10:00:00.500Z\",\"ordinal\":1,\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md instructions\"}]}}\n"
     let tool = item(3, "{\"type\":\"CommandExecution\",\"id\":\"i2\",\"command\":[\"ls\"],\"aggregated_output\":\"README.md\"}")
     let thought = item(4, "{\"type\":\"Reasoning\",\"id\":\"i3\",\"summary_text\":[]}")
     "${meta(LIVE, "")}$injected${asked(2, "i1", "Keep the index local?")}$tool$thought${answered(5, "i4", "Yes. Use SQLite.")}"
@@ -367,17 +367,99 @@ test "a rollout without prompts does not replace recovered ones" {
     }
 }
 
+/// A user message as Codex sends it to the model now, with what each part is. A part is `kind=text`.
+fn sent_parts(ordinal: u64, parts: [str]) -> str {
+    let content: Vec<str> = []
+    let kinds: Vec<str> = []
+    for part in parts {
+        let cut = part.split("=")
+        kinds.push(quoted(cut[0]))
+        content.push("{\"type\":\"input_text\",\"text\":${quoted(cut[1])}}")
+    }
+    let more = "\"internal_chat_message_metadata_passthrough\":{\"content_item_kinds\":[${std.text.join(kinds, ",")}]}"
+    "{\"ordinal\":$ordinal,\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[${std.text.join(content, ",")}],$more}}\n"
+}
+
+/// The messages of one thread that a user started, as `role: body` in thread order.
+fn thread_of(lines: str) -> Vec<str> fails { std.json.Bad, Refusal } {
+    let (_, messages) = parse_rollout(std.bytes.of_str("${meta(LIVE, "")}$lines"), "local-1", LIVE)?
+    ["${name(m.role)}: ${m.body}" for m in messages]
+}
+
 test "finds a prompt that Codex only sent to the model" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>
             let talk = "${sent_as(1, "user", "# AGENTS.md instructions for /demo")}${sent_as(2, "user", "<environment_context>")}${sent_as(3, "user", "<b>Check it</b>")}${sent_as(4, "assistant", "Done.")}"
             put(rollout(home, CHILD), "${meta(CHILD, ",\"thread_source\":\"subagent\"")}$talk")?
+            put(rollout(home, BARE), "${meta(BARE, ",\"thread_source\":\"nightly\"")}$talk")?
             put(rollout(home, LIVE), "${meta(LIVE, "")}$talk")?
-            assert scan_home(mut s, home, Options {})? == Scan { changed: 2 }
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 3 }
             assert turns(mut s)? == [
-                "1/assistant/original/native/Done.", "1/user/unknown/native/<b>Check it</b>",
+                "1/assistant/original/native/Done.", "1/user/original/native/<b>Check it</b>",
                 "2/assistant/original/native/Done.", "2/user/synthetic/native/<b>Check it</b>",
+                "4/assistant/original/native/Done.", "4/user/synthetic/native/<b>Check it</b>",
             ]
+        }?
+    }
+}
+
+test "puts a prompt without a completed item between the listed ones" {
+    assert thread_of("${sent_as(1, "user", "First")}${asked(2, "i1", "First")}${answered(3, "i2", "One.")}${sent_as(4, "assistant", "One.")}${sent_as(5, "user", "Second")}${sent_as(6, "assistant", "Two.")}${asked(7, "i3", "Third")}${sent_as(8, "user", "Third")}")? == [
+        "user: First", "assistant: One.", "user: Second", "assistant: Two.", "user: Third",
+    ]
+}
+
+test "keeps a repeated prompt and a repeated answer that no item lists" {
+    let first = "${sent_as(1, "user", "Go")}${asked(2, "i1", "Go")}${answered(3, "i2", "Done.")}${sent_as(4, "assistant", "Done.")}"
+    assert thread_of("$first${sent_as(5, "user", "Go")}${sent_as(6, "assistant", "Done.")}")? == ["user: Go", "assistant: Done.", "user: Go", "assistant: Done."]
+    assert thread_of("${sent_as(1, "user", "Go")}${asked(2, "i1", "Go")}${sent_as(3, "user", "Go")}")? == ["user: Go", "user: Go"]
+    assert thread_of("${asked(1, "i1", "Go")}${sent_as(2, "user", "Go on")}")? == ["user: Go", "user: Go on"]
+}
+
+test "an item stands only for the prompt of its own turn" {
+    let next = "${sent_as(4, "user", "Go")}${asked(5, "i2", "Go")}"
+    assert thread_of("${sent_as(1, "user", "Go")}${answered(2, "i1", "Done.")}$next")? == ["user: Go", "assistant: Done.", "user: Go"]
+    assert thread_of("${asked(1, "i1", "Go")}${sent_as(2, "assistant", "Done.")}${sent_as(3, "user", "Go")}")? == ["user: Go", "assistant: Done.", "user: Go"]
+}
+
+test "knows a listed prompt with images again" {
+    let shown = sent_parts(1, ["images.wrapper=<image>", "user.text=extra", "user.text=What is this?"])
+    assert thread_of("$shown${asked(2, "i1", "What is this?")}")? == ["user: What is this?"]
+    let old = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"What is this?\"}}\n"
+    assert thread_of("${sent_parts(1, ["unknown=What is ", "unknown=this?"])}$old")? == ["user: What is this?"]
+    assert thread_of("${asked(1, "i1", "")}${sent_as(2, "user", "Look")}")? == ["user: ", "user: Look"]
+}
+
+test "takes only what the user wrote from a sent message" {
+    assert thread_of(sent_parts(1, ["agents_md.instructions=Rules", "user.text=<skill> is a tag", "unknown=<skill>", "unknown=Hello"]))? == ["user: <skill> is a tag\nHello"]
+    assert thread_of(sent_parts(1, ["review.prompt=Review this"]))? == []
+    assert thread_of(sent_parts(1, ["review.prompt=Hello"]).replace("[\"review.prompt\"]", "[\"review.prompt\",\"user.text\"]"))? == ["user: Hello"]
+    for start in [
+        "# AGENTS.md instructions", "<environment_context>", "<user_instructions>", "<turn_aborted>", "<user_action>", "<skill>", "<guardian_",
+        "<no retained transcript", "<node_repl_review_evidence>", "<user_shell_command>", "<subagent_notification>",
+        "<agent_message_board_notification>", "<codex_internal_context source=", "<goal_context>", "<recommended_plugins>",
+        "<hook_prompt hook_run_id=", "<external_", "<image>", "<image name=[Image #1]>", "</image>",
+        "Warning: The maximum number of unified exec processes you can keep open is", "Warning: apply_patch was requested via ",
+        "Warning: Your account was flagged for potentially high-risk cyber activity",
+    ] { assert thread_of(sent_as(1, "user", "\n$start more"))? == [] }
+    assert thread_of(sent_as(1, "user", " \n"))? == []
+    assert thread_of("{\"ordinal\":1,\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"text\":\"Plain\"}}\n")? == ["user: Plain"]
+}
+
+test "stores one spelling of a folder and reports a thread without one" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            for (cwd, want) in [("/demo/", "/demo"), ("/demo//x/.", "/demo/x"), ("/", "/"), ("/demo", "/demo")] {
+                put(rollout(home, LIVE), "${live().replace("\"cwd\":\"/demo\"", "\"cwd\":\"$cwd\"")}")?
+                let _ = scan_home(mut s, home, Options {})?
+                assert s.ask("SELECT workspace FROM sessions", [])? == [[.Text(want.clone())]]
+            }
+            put(rollout(home, LIVE), live().replace("\"cwd\":\"/demo\",", ""))?
+            put(rollout(home, CHILD), "${meta(CHILD, ",\"thread_source\":\"nightly\"").replace("/demo", "")}${asked(1, "i1", "Go")}")?
+            let lost: Vec<Gap> = [Gap { session: LIVE, reason: .NoFolder }]
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 2, gaps: lost.clone() }
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 1, unchanged: 1, gaps: lost.clone() }
+            assert only(turns(mut s)?, "1/") == native()
         }?
     }
 }
