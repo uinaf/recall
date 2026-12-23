@@ -1,0 +1,142 @@
+namespace adapters
+
+/// Part of every cursor. Increase it when the same source must produce different records.
+priv const ANTIGRAVITY_READER: str = "antigravity-1"
+
+/// What Antigravity records about a conversation outside its transcript.
+priv struct Talk { workspace: str, parent: Option<str> }
+
+/// Copies every changed Antigravity conversation below `home` into the current update of `s`.
+priv fn scan_antigravity(mut s: store.Store, source_id: str, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+    let root = std.sys.Fs.resolve(home)?
+    let scan = Scan {}
+    let talks = antigravity_talks(root)?
+    let interactive = antigravity_typed(root)?
+    for id in antigravity_ids(root)? {
+        let path = antigravity_path(root, id)
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { kind, .. } => {
+            let cut = "${antigravity_logs(root, id)}/transcript.jsonl"
+            if kind != .NotFound { scan.gap(id, .Unreadable) } else if std.sys.Fs.exists(cut)? { scan.gap(id, .Unsupported) }
+            continue
+        } }
+        if stat.kind != .File {
+            scan.gap(id, .Foreign)
+            continue
+        }
+        let talk = talks.lookup(id) ?? Talk { workspace: "", parent: .None }
+        let typed = interactive.contains(id)
+        let reader = "$ANTIGRAVITY_READER $typed ${talk.parent ?? "-"} ${std.json.encode(talk.workspace)}"
+        let file = Transcript { path, id: id.clone(), parent: talk.parent.clone(), len: stat.len, modified: stat.modified.ns }
+        let _ = scan.transcript(mut s, source_id, reader, file) { bytes => (try parse_antigravity(bytes, source_id, file, talk, typed)).ok() }?
+    }
+    scan
+}
+
+priv fn antigravity_path(root: str, id: str) -> str { "${antigravity_logs(root, id)}/transcript_full.jsonl" }
+
+priv fn antigravity_logs(root: str, id: str) -> str { "$root/brain/$id/.system_generated/logs" }
+
+priv fn antigravity_ids(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/brain")? { return [] }
+    let out = [entry.name.clone() for entry in std.sys.Fs.list("$root/brain")? if is_uuid(entry.name)]
+    out.sort()
+    out
+}
+
+/// Every transcript below `root` with its conversation.
+priv fn antigravity_files(root: str) -> Vec<(str, std.sys.Stat)> needs { std.sys.Fs } {
+    let out: Vec<(str, std.sys.Stat)> = []
+    for id in antigravity_ids(root) ?? [] {
+        let stat = std.sys.Fs.lstat(antigravity_path(root, id)) catch { std.sys.IoError { .. } => continue }
+        out.push((id.clone(), stat))
+    }
+    out
+}
+
+priv fn antigravity_talks(root: str) -> Map<str, Talk> needs { sqlite.Native, std.sys.Fs } fails { std.sys.IoError, Refusal } {
+    let out: Map<str, Talk> = Map.new()
+    let path = "$root/conversation_summaries.db"
+    if !std.sys.Fs.exists(path)? { return out }
+    let db = open_source(path)?
+    defer db.close()
+    for row in ask(mut db, "SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries", [])? {
+        out.insert(text(row[0])?, Talk { workspace: first_folder(text(row[1])?), parent: maybe_text(row[2])? })
+    }
+    out
+}
+
+/// The folder in a JSON list of `file://` URIs that Antigravity ran in.
+priv fn first_folder(uris: str) -> str {
+    let list = std.json.decode<Vec<str>>(uris) ?? []
+    if list.is_empty() || !list[0].starts_with("file://") { return "" }
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, list[0]["file://".len()..])
+    out
+}
+
+/// The conversations that a person typed into. A prompt from a script does not reach this history.
+priv fn antigravity_typed(root: str) -> Set<str> needs { std.sys.Fs } fails { Refusal, std.sys.IoError } {
+    let out: Set<str> = Set.new()
+    let path = "$root/history.jsonl"
+    if !std.sys.Fs.exists(path)? { return out }
+    let .Some(bytes) = read_whole(path) else { fail .Unreadable }
+    let at: u64 = 0
+    loop {
+        let next = next_line(bytes, mut at) catch { std.json.Bad { .. } | Refusal.BadRecord | Refusal.UnsupportedSchema | Refusal.Unreadable => continue }
+        let .Some(json) = next else { break }
+        let _ = out.insert(json.str_or("conversationId", "") ?? "")
+    }
+    out
+}
+
+priv fn parse_antigravity(src: [u8], source_id: str, file: Transcript, talk: Talk, typed: bool) -> (store.Session, Vec<store.Message>) fails { std.json.Bad, Refusal } {
+    let session = store.Session {
+        source_id: source_id.clone(), native_id: file.id.clone(), workspace: talk.workspace.clone(), parent_native_id: file.parent.clone(),
+        origin: if file.parent is .Some(_) { .Child } else { .Root },
+    }
+    let seen: Set<str> = Set.new()
+    let messages: Vec<store.Message> = []
+    let at: u64 = 0
+    let line: u64 = 0
+    while next_line(src, mut at)? is .Some(json) {
+        line += 1
+        let kind = json.str_or("type", "")?
+        let said = json.str_or("content", "")?
+        let (role, origin, body): (contract.Role, contract.MessageOrigin, str) = match kind {
+            "USER_INPUT" => (.User, if session.origin == .Child { .Synthetic } else if typed { .Original } else { .Unknown }, between(said, "<USER_REQUEST>", "</USER_REQUEST>")),
+            "PLANNER_RESPONSE" => (if said.is_empty() { .Tool } else { .Assistant }, .Original, said.clone()),
+            "SYSTEM_MESSAGE" => if line == 1 && session.origin == .Child { (.User, .Synthetic, between(said, " content=", "</SYSTEM_MESSAGE>")) } else { (.System, .Synthetic, said.clone()) },
+            "GENERIC" => (.Tool, .Original, ""),
+            _ => (.System, .Synthetic, said.clone()),
+        }
+        let key = "${json.field("step_index")?.as_u64()?}/$kind"
+        if !seen.insert(key.clone()) { key.push("/$line") }
+        let metadata = "{\"step\":${step_json(json, body == said)?}}"
+        messages.push(store.Message {
+            native_key: key, ordinal: line - 1, role, origin, body,
+            time_ms: match json.opt_str("created_at")? { .Some(stamp) => millis(stamp)?, .None => .None },
+            metadata, kind: .Native, partial: false,
+        })
+    }
+    (session, messages)
+}
+
+/// The trimmed text after the first `start` and before the last `end`, or all of `said` without them.
+priv fn between(said: str, start: str, end: str) -> str {
+    let after = std.text.split_once(said, start) catch { std.NotFound { .. } => return said.clone() }
+    let cut = std.text.rsplit_once(after.after, end) catch { std.NotFound { .. } => return said.clone() }
+    cut.before.trim()
+}
+
+/// `step` as JSON, without the text when the message already holds it.
+priv fn step_json(step: std.json.Cursor, held: bool) -> str fails { std.json.Bad, Refusal } {
+    let out = "{"
+    let fields = step
+    while fields.next_field()? is .Some(field) {
+        if held && field.key_raw == std.bytes.of_str("content") { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push("\"${utf8(field.key_raw)?}\":${utf8(field.value.raw()?)?}")
+    }
+    out.push("}")
+    out
+}

@@ -156,6 +156,7 @@ priv fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails {
         index.Wanted { provider: .OpenCode, root: "$data/opencode/opencode.db" },
         index.Wanted { provider: .Codex, root: codex, options: adapters.Options { recover } },
         index.Wanted { provider: .ClaudeCode, root: set_or("CLAUDE_CONFIG_DIR", "$base/.claude") },
+        index.Wanted { provider: .Antigravity, root: "$base/.gemini/antigravity-cli" },
     ]
 }
 

@@ -1,0 +1,104 @@
+namespace adapters
+
+const TALK: str = "00000000-0000-4000-8000-0000000000aa"
+const HELPER: str = "00000000-0000-4000-8000-000000000001"
+const SCRIPT: str = "00000000-0000-4000-8000-0000000000bb"
+
+/// One step. `more` holds extra fields, each with its leading comma.
+fn step(n: u64, kind: str, content: str, more: str) -> str {
+    "{\"step_index\":$n,\"source\":\"X\",\"type\":\"$kind\",\"status\":\"DONE\",\"created_at\":\"2026-01-02T10:00:01Z\",\"content\":${quoted(content)}$more}\n"
+}
+
+fn prompted(n: u64, body: str) -> str {
+    step(n, "USER_INPUT", "<USER_REQUEST>\n$body\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>", "")
+}
+
+fn log(home: str, id: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/brain/$id/.system_generated/logs")?
+    put(antigravity_path(home, id), text)?
+}
+
+fn with_antigravity(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-antigravity")?
+    defer { dir.close() ?? () }
+    let home = dir.join("home_full")?
+    std.sys.Fs.make_dir_all("$home/brain")?
+    change("$home/conversation_summaries.db", """
+CREATE TABLE conversation_summaries (conversation_id text, workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT '');
+INSERT INTO conversation_summaries VALUES ('$TALK', '["file:///demo/a%20b"]', ''), ('$HELPER', '["file:///demo"]', '$TALK'), ('$SCRIPT', '', '');
+""")?
+    put("$home/history.jsonl", "{\"display\":\"x\"}\nbroken\n{\"display\":\"y\",\"conversationId\":\"$TALK\"}\n")?
+    let s = store.Store.create(dir.join("index.db")?)?
+    defer s.close()
+    body(mut s, home)?
+}
+
+fn scan_brain(mut s: store.Store, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+    s.update() { mut s =>
+        s.put_source("local-1", "antigravity", "laptop", .Some(home.clone()))?
+        Provider.Antigravity.scan(mut s, "local-1", home, Options {})?
+    }?
+}
+
+test "reads Antigravity conversations with their folder, parent and author" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_antigravity() { mut s, home =>
+            let call = ",\"tool_calls\":[{\"name\":\"read_file\"}]"
+            log(home, TALK, "${prompted(0, "Keep it local?")}${step(1, "PLANNER_RESPONSE", "", call)}${step(2, "GENERIC", "# demo", "")}${step(3, "PLANNER_RESPONSE", "Yes.", "")}${step(3, "PLANNER_RESPONSE", "Still yes.", "")}${step(4, "SYSTEM_MESSAGE", "Task done", "")}${step(5, "CHECKPOINT", "Summary", "")}")?
+            log(home, HELPER, "${step(0, "SYSTEM_MESSAGE", "Notice\n<SYSTEM_MESSAGE>\n[Message] sender=x content=Check it\n</SYSTEM_MESSAGE>", "")}${step(1, "PLANNER_RESPONSE", "Checked.", "")}")?
+            log(home, SCRIPT, prompted(0, "Review this"))?
+            assert scan_brain(mut s, home)? == Scan { changed: 3 }
+            assert lines_of(mut s)? == [
+                "$HELPER/user/synthetic/Check it", "$HELPER/assistant/original/Checked.",
+                "$TALK/user/original/Keep it local?", "$TALK/tool/original/", "$TALK/tool/original/", "$TALK/assistant/original/Yes.",
+                "$TALK/assistant/original/Still yes.", "$TALK/system/synthetic/Task done", "$TALK/system/synthetic/Summary",
+                "$SCRIPT/user/unknown/Review this",
+            ]
+            let kin = s.ask("SELECT c.workspace, p.native_id, p.workspace FROM sessions c JOIN sessions p ON p.id = c.parent_id", [])?
+            assert kin == [[.Text("/demo"), .Text(TALK), .Text("/demo/a b")]]
+            let kept = s.ask("SELECT metadata FROM messages WHERE role = 'tool' OR body = 'Yes.' OR body = 'Keep it local?' ORDER BY ordinal", [])?
+            for (i, piece, want) in [(0u64, "local time", true), (1, "read_file", true), (2, "# demo", true), (3, "Yes.", false)] {
+                let .Text(metadata) = kept[i][0].clone() else { fail std.NotFound {} }
+                assert metadata.contains(piece) == want
+            }
+            assert scan_brain(mut s, home)? == Scan { unchanged: 3 }
+        }?
+    }
+}
+
+test "notices a folder or a typed prompt that Antigravity records later" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_antigravity() { mut s, home =>
+            log(home, SCRIPT, prompted(0, "Review this"))?
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            let before = Provider.Antigravity.fingerprint(home)?
+            change("$home/conversation_summaries.db", "UPDATE conversation_summaries SET workspace_uris = '[\"file:///demo\"]'")?
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            assert s.ask("SELECT workspace FROM sessions", [])? == [[.Text("/demo")]]
+            let between = Provider.Antigravity.fingerprint(home)?
+            assert between != before
+            put("$home/history.jsonl", "{\"display\":\"x\",\"conversationId\":\"$SCRIPT\"}\n")?
+            assert Provider.Antigravity.fingerprint(home)? != between
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            assert lines_of(mut s)? == ["$SCRIPT/user/original/Review this"]
+        }?
+    }
+}
+
+test "reports Antigravity conversations that it cannot read" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_antigravity() { mut s, home =>
+            log(home, TALK, "${prompted(0, "One")}${step(1, "PLANNER_RESPONSE", "Two", "")}")?
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            log(home, TALK, prompted(0, "One"))?
+            log(home, HELPER, "{\"type\":\"USER_INPUT\"}\n")?
+            std.sys.Fs.make_dir_all(antigravity_logs(home, SCRIPT))?
+            put("${antigravity_logs(home, SCRIPT)}/transcript.jsonl", prompted(0, "Cut"))?
+            assert scan_brain(mut s, home)? == Scan { gaps: [
+                Gap { session: HELPER, reason: .Malformed }, Gap { session: TALK, reason: .Shrunk }, Gap { session: SCRIPT, reason: .Unsupported },
+            ] }
+            assert lines_of(mut s)?.len() == 2
+            assert Provider.Antigravity.sessions(home).len() == 2
+        }?
+    }
+}
