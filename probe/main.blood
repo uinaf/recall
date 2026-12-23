@@ -1,0 +1,129 @@
+/// Exercises the linked SQLite on one target: ranked full-text search, then recovery after the
+/// writer is killed inside a transaction. The first failed expectation exits nonzero.
+namespace probe
+
+@derive(std.Show)
+pub struct Failed { pub what: str }
+
+fn expect(ok: bool, what: str) fails { Failed } {
+    if !ok { fail Failed { what: what.clone() } }
+}
+
+fn show_ids(ids: [i64]) -> str {
+    let out = ""
+    for id in ids { out.push(" $id") }
+    out
+}
+
+fn expect_ids(mut db: sqlite.Db, query: str, want: [i64]) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+    let got = matches(mut db, query)?
+    expect(got == want, "$query matched ${show_ids(got)}, want ${show_ids(want)}")?
+}
+
+const SCHEMA: str = """
+CREATE TABLE message(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+CREATE VIRTUAL TABLE message_fts USING fts5(body, content='message', content_rowid='id', tokenize='porter unicode61');
+CREATE TRIGGER message_ai AFTER INSERT ON message BEGIN
+  INSERT INTO message_fts(rowid, body) VALUES (new.id, new.body);
+END;
+"""
+const MATCH: str = "SELECT rowid FROM message_fts WHERE message_fts MATCH ? ORDER BY rank, rowid DESC"
+const SIGKILL: i32 = 9
+const UNCOMMITTED_ROWS: i64 = 20000
+
+fn corpus() -> Vec<str> {
+    [
+        "Keep the index local?",
+        "Index the index, then keep indexing the local index.",
+        "Çalışma günlüğü yerel kalsın 🐦‍⬛",
+        "The backups live on another machine and nobody has looked at that local copy or its index in weeks.",
+        "Unrelated words.",
+        "More unrelated words.",
+        "Still nothing to see.",
+        "Completely different.",
+        "Another filler line.",
+    ]
+}
+
+fn matches(mut db: sqlite.Db, query: str) -> Vec<i64> needs { sqlite.Native } fails { sqlite.Error } {
+    let ids: Vec<i64> = []
+    for row in db.query(MATCH, [.Text(query.clone())])? {
+        if row[0] is .Int(id) { ids.push(id) }
+    }
+    ids
+}
+
+fn check(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+    expect_ids(mut db, "\"index local\"", [1])?
+    expect_ids(mut db, "indexes", [2, 1, 4])?
+    expect_ids(mut db, "calisma OR backup", [4])?
+    expect_ids(mut db, "çalışma", [3])?
+    expect_ids(mut db, "uncommitted", [])?
+    expect(db.query("SELECT body FROM message WHERE id = 3", [])? == [[.Text(corpus()[2].clone())]], "Unicode text")?
+    expect(db.query("SELECT count(*) FROM message", [])? == [[.Int(corpus().len().to_i64())]], "row count")?
+    expect(db.query("PRAGMA integrity_check", [])? == [[.Text("ok")]], "integrity check")?
+}
+
+fn seed(path: str, journal: str) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+    let db = sqlite.Db.open(path, .Create)?
+    defer db.close()
+    expect(db.query("PRAGMA journal_mode = $journal", [])? == [[.Text(journal.clone())]], "journal mode")?
+    db.exec(SCHEMA)?
+    db.exec("BEGIN")?
+    for body in corpus() { let _ = db.query("INSERT INTO message(body) VALUES (?)", [.Text(body.clone())])? }
+    db.exec("COMMIT")?
+    check(mut db)?
+}
+
+fn write_and_die(path: str) needs { sqlite.Native, std.sys.Process } fails { sqlite.Error, std.os.Errno } {
+    let db = sqlite.Db.open(path, .ReadWrite)?
+    defer db.close()
+    db.exec("PRAGMA cache_size = 5; BEGIN IMMEDIATE")?
+    for _ in 0..UNCOMMITTED_ROWS {
+        let _ = db.query("INSERT INTO message(body) VALUES (?)", [.Text("uncommitted index local")])?
+    }
+    std.sys.Process.kill(std.sys.Process.pid().to_u64(), SIGKILL)?
+}
+
+fn reopen(path: str, mode: sqlite.Mode) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+    let db = sqlite.Db.open(path, mode)?
+    defer db.close()
+    check(mut db)?
+    if mode == .ReadOnly {
+        expect((try db.exec("DELETE FROM message")) is .Err(_), "read-only connection accepted a write")?
+    }
+}
+
+fn interrupt(path: str, journal: str, sidecar: str) needs { sqlite.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, std.sys.IoError, Failed } {
+    seed(path, journal)?
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, "write-and-die")
+    std.sys.arg(mut cmd, path)
+    let out = std.sys.Process.run_status(cmd)?
+    expect(out.status is .Signal { .. }, "writer was not killed")?
+    let left = std.sys.Fs.read("$path$sidecar")?.len()
+    expect(left > 0, "writer left no $sidecar")?
+    reopen(path, .ReadWrite)?
+    reopen(path, .ReadOnly)?
+    std.sys.Stdio.write_out("ok $journal: killed writer left $left bytes in $sidecar, committed rows intact\n")?
+}
+
+fn run(dir: std.r#test.TempDir) needs { sqlite.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, std.sys.IoError, Failed } {
+    interrupt(dir.join("rollback.db")?, "delete", "-journal")?
+    interrupt(dir.join("wal.db")?, "wal", "-wal")?
+    std.sys.Stdio.write_out("ok sqlite ${sqlite.version()}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, Failed, std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    provide { sqlite.Native } {
+        if args.len() == 2 && args[0] == "write-and-die" {
+            write_and_die(args[1])?
+            return 1
+        }
+        let dir = std.r#test.TempDir.with_prefix("recall-probe")?
+        defer { dir.close() ?? () }
+        run(dir)?
+    }
+    0
+}

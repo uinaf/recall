@@ -1,10 +1,18 @@
 /// Bindings to the SQLite amalgamation compiled into this package.
 namespace sqlite
 
-pub extern service Native {
-    fn version_number() -> i32 = "sqlite3_libversion_number"
-    fn compile_option_used(name: std.ffi.CStr) -> i32 = "sqlite3_compileoption_used"
-}
+/// A SQLite failure with its extended result code.
+@derive(std.Eq, std.Show)
+pub struct Error { pub code: i32, pub message: str }
+
+@derive(std.Eq, std.Show)
+pub enum Value { Null, Int(i64), Real(f64), Text(str) }
+
+@derive(Copy, std.Eq)
+pub enum Mode { ReadOnly, ReadWrite, Create }
+
+/// An open connection. Every statement is finalized before a call returns.
+pub linear struct Db { priv raw: RawDb }
 
 /// The linked SQLite version, such as `3.55.0`.
 pub fn version() -> str needs { Native } {
@@ -16,3 +24,100 @@ pub fn version() -> str needs { Native } {
 pub fn has_fts5() -> bool needs { Native } {
     Native.compile_option_used(c"ENABLE_FTS5") == 1
 }
+
+pub fn Db.open(path: str, mode: Mode) -> Db needs { Native } fails { Error } {
+    let flags = match mode {
+        .ReadOnly => OPEN_READONLY,
+        .ReadWrite => OPEN_READWRITE,
+        .Create => OPEN_READWRITE | OPEN_CREATE,
+    }
+    let raw = RawDb { addr: 0 }
+    let code = provide { std.mem.Arena } {
+        Native.open(c_text(path)?, mut raw, flags | OPEN_EXRESCODE, .None)
+    }
+    if code != 0 {
+        let error = Error { code, message: text_of(Native.errstr(code)) }
+        let _ = Native.close(raw)
+        fail error
+    }
+    let _ = Native.busy_timeout(raw, 5000)
+    Db { raw }
+}
+
+pub fn Db.close(move db: Db) needs { Native } {
+    let Db { raw } = move db
+    let code = Native.close(raw)
+    assert code == 0
+}
+
+/// Runs one or more statements and discards any rows.
+pub fn Db.exec(mut db: Db, sql: str) needs { Native } fails { Error } {
+    let code = provide { std.mem.Arena } { Native.exec(db.raw, c_text(sql)?, .None, .None, .None) }
+    if code != 0 { fail last_error(db.raw, code) }
+}
+
+/// Runs one statement with `?` parameters and returns every row.
+pub fn Db.query(mut db: Db, sql: str, params: [Value]) -> Vec<Vec<Value>> needs { Native } fails { Error } {
+    let stmt = RawStmt { addr: 0 }
+    let code = provide { std.mem.Arena } {
+        Native.prepare(db.raw, c_text(sql)?, -1, mut stmt, .None)
+    }
+    if code != 0 { fail last_error(db.raw, code) }
+    defer { let _ = Native.finalize(stmt) }
+    if stmt.addr == 0 { fail misuse("empty statement") }
+    if Native.bind_count(stmt).to_u64() != params.len() { fail misuse("wrong number of parameters") }
+    for i in 0..params.len() { bind(db.raw, stmt, (i + 1).to_i32(), params[i])? }
+    let rows: Vec<Vec<Value>> = []
+    loop {
+        let step = Native.step(stmt)
+        if step == DONE { break }
+        if step != ROW { fail last_error(db.raw, step) }
+        let row: Vec<Value> = []
+        for i in 0..Native.column_count(stmt) { row.push(column(stmt, i)?) }
+        rows.push(move row)
+    }
+    rows
+}
+
+fn bind(db: RawDb, stmt: RawStmt, index: i32, value: Value) needs { Native } fails { Error } {
+    let code = match value {
+        .Null => Native.bind_null(stmt, index),
+        .Int(n) => Native.bind_int(stmt, index, n),
+        .Real(n) => Native.bind_real(stmt, index, n),
+        .Text(s) => {
+            if s.len() > std.i32.MAX.to_u64() { fail misuse("text is too long") }
+            let bytes = if s.is_empty() { "\0" } else { s }
+            Native.bind_text(stmt, index, std.bytes.of_str(bytes), s.len().to_i32(), TRANSIENT)
+        }
+    }
+    if code != 0 { fail last_error(db, code) }
+}
+
+fn column(stmt: RawStmt, index: i32) -> Value needs { Native } fails { Error } {
+    match Native.column_type(stmt, index) {
+        1 => .Int(Native.column_int(stmt, index)),
+        2 => .Real(Native.column_real(stmt, index)),
+        3 => {
+            let .Some(src) = Native.column_text(stmt, index) else { fail misuse("out of memory") }
+            let len = Native.column_bytes(stmt, index).to_u64()
+            if len == 0 { return .Text("") }
+            let bytes: Vec<u8> = Vec.filled(len, 0)
+            let _ = Native.copy(mut bytes.items.slice_mut(0, len), src, std.ffi.CSize.from_u64(len))
+            .Text(std.text.from_utf8(bytes) catch { _ => fail misuse("text is not UTF-8") })
+        }
+        5 => .Null,
+        _ => fail misuse("unsupported column type"),
+    }
+}
+
+fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    std.ffi.CStr.from_str(s) catch { _ => fail misuse("text contains a NUL byte") }
+}
+
+fn text_of(c: std.ffi.CStr) -> str { c.to_str() ?? "unreadable message" }
+
+fn last_error(db: RawDb, code: i32) -> Error needs { Native } {
+    Error { code, message: text_of(Native.errmsg(db)) }
+}
+
+fn misuse(message: str) -> Error { Error { code: 21, message: message.clone() } }

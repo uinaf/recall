@@ -1,1 +1,1 @@
-Workspace { members: ["cli", "native"] }
+Workspace { members: ["cli", "native", "probe"] }
