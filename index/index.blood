@@ -13,9 +13,9 @@ pub struct Outcome { pub id: str, pub provider: adapters.Provider, pub scan: ada
 pub enum Freshness {
     Current,
     /// Something changed or could not be read after this time, in milliseconds. There is no time when
-    /// a source has always had gaps.
+    /// a source has always had gaps, was never read or is not in the index.
     Stale(Option<i64>),
-    /// A source has never been read, or history on this machine has no source.
+    /// No source has been read.
     Incomplete,
 }
 
@@ -149,18 +149,27 @@ priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str 
 /// How far lookups can trust the index on a machine that keeps its history in `places`.
 pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
     let sources = s.sources()?
-    if sources.is_empty() || !covers(sources, places) { return .Incomplete }
     let oldest: i64 = std.i64.MAX
-    let stale = false
-    let timed = true
+    let timed = covers(sources, places)
+    let stale = !timed
+    let usable = false
     for source in sources {
-        let .Some(root) = source.root else { continue }
-        let .Some(read) = source.read_ms else { return .Incomplete }
+        let .Some(root) = source.root else {
+            usable = true
+            continue
+        }
+        let .Some(read) = source.read_ms else {
+            stale = true
+            timed = false
+            continue
+        }
+        usable = true
         if source.gaps == "[]" && !moved_on(source, root) { continue }
         stale = true
         let since: Option<i64> = if source.gaps == "[]" { .Some(read) } else { source.complete_ms }
         if since is .Some(ms) { if ms < oldest { oldest = ms } } else { timed = false }
     }
+    if !usable { return .Incomplete }
     if !stale { return .Current }
     .Stale(if timed { .Some(oldest) } else { .None })
 }
@@ -169,7 +178,8 @@ pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqli
 /// until its files change.
 pub fn worth_running(mut s: store.Store, places: [Wanted]) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
     let sources = s.sources()?
-    if sources.is_empty() || !covers(sources, places) { return true }
+    if sources.is_empty() { return !present(places).is_empty() }
+    if !covers(sources, places) { return true }
     for source in sources {
         let .Some(root) = source.root else { continue }
         if moved_on(source, root) { return true }

@@ -197,6 +197,14 @@ test "reads the older event layout" {
     }
 }
 
+test "blank lines hold nothing" {
+    let at: u64 = 0
+    let src = std.bytes.of_str("\n{}\n\n\n{\"a\":1}\n\n")
+    let found: u64 = 0
+    while next_line(src, mut at)? is .Some(_) { found += 1 }
+    assert found == 2
+}
+
 test "a line still being written waits for the next scan" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>

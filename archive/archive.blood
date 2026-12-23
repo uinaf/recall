@@ -6,7 +6,7 @@ namespace archive
 
 @derive(Copy, std.Eq, std.Show)
 pub enum Refusal {
-    /// A source was never read, or there is nothing to export.
+    /// No source was ever read.
     Incomplete,
     /// Another export holds the folder.
     Busy,
@@ -75,12 +75,13 @@ priv fn prune(dir: str, older: [u64]) needs { std.sys.Fs } fails { std.sys.IoErr
 /// poorer than the last one. Refusing it would end all backups because of one broken file.
 priv fn ready(mut s: store.Store) -> u64 needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
     let sources = s.sources()?
-    if sources.is_empty() { fail .Incomplete }
+    let usable = false
     let gaps: u64 = 0
     for source in sources {
-        if source.root is .Some(_) && source.read_ms is .None { fail .Incomplete }
+        if source.root is .None || source.read_ms is .Some(_) { usable = true }
         gaps += (std.json.decode<Vec<adapters.Gap>>(source.gaps) catch { std.json.Bad { .. } => fail store.Problem.Corrupt }).len()
     }
+    if !usable { fail .Incomplete }
     gaps
 }
 

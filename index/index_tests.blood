@@ -141,14 +141,14 @@ test "a gap keeps the content and the last complete time" {
     }
 }
 
-test "an unsupported source blocks completeness and leaves the other one alone" {
+test "an unsupported source leaves the other one usable" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             change(opencode, "ALTER TABLE session_part RENAME TO future_part")?
             let first = run(mut s, both(opencode, codex))?
             assert first[0].scan.gaps == [adapters.Gap { session: "", reason: .Unsupported }]
             assert first[1].scan == adapters.Scan { changed: 1 }
-            assert freshness(mut s, [])? == .Incomplete
+            assert freshness(mut s, [])? == .Stale(.None)
             assert !worth_running(mut s, both(opencode, codex))?
             assert worth_running(mut s, [Wanted { provider: .ClaudeCode, root: "$codex/sessions" }])?
             assert !find(s.sources()?, "opencode")?.complete()
@@ -236,7 +236,7 @@ test "a missing source is a gap and does not stop the next one" {
             let found = run(mut s, both("$opencode-gone", codex))?
             assert found[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
             assert found[1].scan == adapters.Scan { changed: 1 }
-            assert freshness(mut s, [])? == .Incomplete
+            assert freshness(mut s, [])? == .Stale(.None)
         }?
     }
 }
@@ -253,7 +253,7 @@ test "a folder that cannot be opened does not stop the next one" {
             let found = refresh(mut s, places, false)?
             assert found[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
             assert found[1].scan == adapters.Scan { changed: 1 }
-            assert freshness(mut s, places)? == .Incomplete
+            assert freshness(mut s, places)? == .Stale(.None)
             assert !worth_running(mut s, places)?
         }?
     }
@@ -263,7 +263,7 @@ test "a corrected path leaves nothing behind" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             let _ = run(mut s, both("$opencode-typo", codex))?
-            assert freshness(mut s, [])? == .Incomplete
+            assert freshness(mut s, [])? == .Stale(.None)
             let _ = run(mut s, both(opencode, codex))?
             assert freshness(mut s, [])? == .Current
             assert s.sources()?.len() == 2
@@ -275,12 +275,14 @@ test "refreshes known sources and notices new ones" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             let places = both("$opencode-later", codex)
+            assert worth_running(mut s, places)?
+            assert !worth_running(mut s, both("$opencode-later", "$codex-later"))?
             assert refresh(mut s, places, false)?.len() == 1
-            assert freshness(mut s, places)? != .Incomplete
+            assert freshness(mut s, places)? == .Current
             std.sys.Fs.rename(opencode, "$opencode-later")?
-            assert freshness(mut s, places)? == .Incomplete
+            assert freshness(mut s, places)? == .Stale(.None)
             assert refresh(mut s, places, false)?.len() == 2
-            assert freshness(mut s, places)? != .Incomplete
+            assert freshness(mut s, places)? == .Current
             std.sys.Fs.rename("$opencode-later", opencode)?
             let found = refresh(mut s, places, false)?
             assert found.len() == 2
