@@ -6,6 +6,9 @@ pub const EXCERPT_CHARS: u64 = 480
 /// The most references a search returns.
 pub const MAX_RESULTS: u64 = 5
 
+/// The `snapshot` of an index with a source that was never read without gaps.
+pub const UNKNOWN: str = "unknown"
+
 /// A citation. `session` is the provider's own ID and `index` the message's position in it.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
@@ -17,7 +20,8 @@ pub struct Reference {
     pub date: Option<str>
 }
 
-/// `snapshot` is present only when results may miss something. It is the time the index can vouch for.
+/// `snapshot` is present only when results may miss something. It is the time the index can vouch for,
+/// or [[UNKNOWN]].
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct SearchReply {
@@ -35,12 +39,14 @@ pub struct ReadReply {
     @std.Json(omit_empty) pub excerpt: Option<str> = .None
     @std.Json(omit_empty) pub truncated: Option<bool> = .None
     @std.Json(omit_empty) pub withheld: Option<bool> = .None
+    /// Present when the source had already shortened or redacted this message.
+    @std.Json(omit_empty) pub partial: Option<bool> = .None
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
 }
 
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")
-pub enum Code { Internal, InvalidInput, Unavailable, NoReply, IncompleteIndex, InvalidArchive, Conflict }
+pub enum Code { Internal, InvalidInput, Unavailable, NoReply, IncompleteIndex, InvalidArchive, Conflict, Busy, Damaged }
 
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
@@ -58,8 +64,10 @@ pub struct ErrorReply { pub v: u32 = VERSION, pub error: Problem }
 pub enum IndexState {
     /// No index exists yet.
     Missing,
-    /// The file at the index path belongs to something else, a newer recall, or is damaged.
+    /// The file at the index path belongs to something else or a newer recall, or cannot be opened.
     Unusable,
+    /// The index is broken. Move it away, then index again or restore an archive.
+    Damaged,
     /// A source has never been read.
     Incomplete,
     /// A source changed, or part of it could not be read.
@@ -140,5 +148,7 @@ pub fn Code.exit(code: Code) -> u8 {
         .IncompleteIndex => 4,
         .InvalidArchive => 5,
         .Conflict => 6,
+        .Busy => 7,
+        .Damaged => 8,
     }
 }

@@ -165,6 +165,13 @@ while kill -0 "$waiting" 2>/dev/null; do
 done
 [ "$(grep -o '"reason":"unreadable"' "$home/reply" | wc -l | tr -d ' ')" = 2 ] || { cat "$home/reply" >&2; exit 1; }
 
+expect_at() { RECALL_AT=$1; shift; env -i HOME="$home" RECALL_HOME="$RECALL_AT" "$bin" "$@" 2>/dev/null || true; }
+[ "$(expect_at relative doctor)" = "$(error invalid_input)" ] || { echo "a relative RECALL_HOME is accepted" >&2; exit 1; }
+mkdir "$home/damaged"
+head -c 8192 "$home/restored/index.db" >"$home/damaged/index.db"
+[ "$(echo index | expect_at "$home/damaged" search --workspace /demo)" = "$(error damaged ',"next":"recall doctor"')" ] || { echo "a damaged index has no error of its own" >&2; exit 1; }
+expect_at "$home/damaged" doctor | grep -q '"index":"damaged"' || { echo "doctor does not report a damaged index" >&2; exit 1; }
+
 mkdir "$home/clean"
 clean() { env -i HOME="$home/clean" "$bin" "$@"; }
 clean restore "$file" --to "$home/clean/.local/share/recall" >/dev/null

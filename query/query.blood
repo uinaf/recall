@@ -20,7 +20,7 @@ pub enum Miss {
 }
 
 @derive(std.Eq, std.Show)
-pub enum Excerpt { Shown { text: str, truncated: bool }, Withheld }
+pub enum Excerpt { Shown { text: str, truncated: bool, partial: bool }, Withheld }
 
 priv const VISIBLE: str = """
 FROM sessions s JOIN messages m ON m.session_id = s.id JOIN sources x ON x.id = s.source_id
@@ -67,8 +67,11 @@ WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
     out
 }
 
+priv const PARTIAL: str = "(SELECT min(partial) FROM provenance WHERE message_id = m.id)"
+
 /// The prompt `id`, or with `reply` the last thing the assistant said before the next prompt. A
-/// prompt that was queued while the assistant worked belongs to the same turn.
+/// prompt that was queued while the assistant worked belongs to the same turn, and a command starts
+/// another one.
 pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     s.lookup() { mut s => turn(mut s, scope, id, reply)? }?
 }
@@ -76,16 +79,17 @@ pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt n
 priv fn turn(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = scope.params()
     params.push(.Text(id.clone()))
-    let found = s.ask("SELECT m.body, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?
+    let found = s.ask("SELECT m.body, $PARTIAL, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?
     if found.is_empty() { fail .Unavailable }
-    if !reply { return excerpt(found[0][0])? }
+    if !reply { return excerpt(found[0])? }
     let said = s.ask("""
-SELECT body FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
-  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND role = 'user' AND ordinal > ?2 AND json_extract(metadata, '$$.queued') IS NULL), 9223372036854775807)
+SELECT m.body, $PARTIAL FROM messages m WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
+  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND ordinal > ?2
+    AND CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END), 9223372036854775807)
 ORDER BY ordinal DESC LIMIT 1
-""", [found[0][1].clone(), found[0][2].clone()])?
+""", [found[0][2].clone(), found[0][3].clone()])?
     if said.is_empty() { fail .NoReply }
-    excerpt(said[0][0])?
+    excerpt(said[0])?
 }
 
 /// RFC 3339 in UTC, to the second.
@@ -119,17 +123,18 @@ priv fn text(v: sqlite.Value) -> str fails { store.Problem } {
     match v { .Text(s) => s.clone(), _ => fail .Corrupt }
 }
 
-priv fn excerpt(body: sqlite.Value) -> Excerpt fails { store.Problem } {
-    let text = text(body)?
+priv fn excerpt(row: [sqlite.Value]) -> Excerpt fails { store.Problem } {
+    let text = text(row[0])?
+    let partial = row[1] == .Int(1)
     if sensitive(text) { return .Withheld }
     let out = ""
     let count: u64 = 0
     for c in text.chars() {
-        if count == contract.EXCERPT_CHARS { return .Shown { text: out, truncated: true } }
+        if count == contract.EXCERPT_CHARS { return .Shown { text: out, truncated: true, partial } }
         out.push_char(c)
         count += 1
     }
-    .Shown { text: out, truncated: false }
+    .Shown { text: out, truncated: false, partial }
 }
 
 priv const SECRET_WORDS: [str; 18] = [

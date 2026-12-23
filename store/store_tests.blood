@@ -296,6 +296,16 @@ test "an index is private to its owner even in an existing empty file" {
                     assert std.sys.Fs.stat("$path$suffix")?.mode & 0o777 == 0o600
                 }
             }?
+            for suffix in ["", "-wal", "-shm"] {
+                let open = std.sys.Fs.open("$path$suffix", .Read)?
+                defer std.sys.Fs.close_quiet(move open)
+                std.sys.set_file_mode(open, 0o644)?
+            }
+            with_store(path) { mut _s =>
+                for suffix in ["", "-wal", "-shm"] {
+                    assert std.sys.Fs.stat("$path$suffix")?.mode & 0o777 == 0o600
+                }
+            }?
         }?
     }
 }

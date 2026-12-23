@@ -47,7 +47,7 @@ pub fn Message.id(m: Message, session: Session) -> str {
     contract.derive_id("m", [session.source_id.clone(), session.native_id.clone(), m.native_key.clone()])
 }
 
-/// Opens the index for writing. A new index is readable only by its owner.
+/// Opens the index for writing, readable only by its owner.
 pub fn Store.create(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError } {
     if !std.sys.Fs.exists(path)? {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?
@@ -55,12 +55,14 @@ pub fn Store.create(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fail
     }
     let db = sqlite.Db.open(path, .ReadWrite)?
     errdefer db.close()
-    if pragma(mut db, "page_count")? == 0 { sqlite.make_private(path)? }
     db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL")?
     migrate(mut db)?
     let _ = committed(mut db)?
     let _ = db.query("PRAGMA journal_mode = WAL", [])?
     db.persist_log()?
+    for file in [path.clone(), "$path-wal", "$path-shm"] {
+        if std.sys.Fs.exists(file)? && std.sys.Fs.stat(file)?.mode % 64 != 0 { sqlite.make_private(file)? }
+    }
     Store { db: move db, updating: false }
 }
 

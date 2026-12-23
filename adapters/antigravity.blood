@@ -10,6 +10,7 @@ priv struct Talk { workspace: str, parent: Option<str> }
 priv fn scan_antigravity(mut s: store.Store, source_id: str, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     let root = std.sys.Fs.resolve(home)?
     let scan = Scan {}
+    if !std.sys.Fs.exists("$root/brain")? { scan.missing(mut s, source_id)? }
     let talks = antigravity_talks(root)?
     let interactive = antigravity_typed(root)?
     for id in antigravity_ids(root)? {
@@ -19,7 +20,7 @@ priv fn scan_antigravity(mut s: store.Store, source_id: str, home: str) -> Scan 
             if kind != .NotFound { scan.gap(id, .Unreadable) } else if std.sys.Fs.exists(cut)? { scan.gap(id, .Unsupported) }
             continue
         } }
-        if stat.kind != .File {
+        if stat.kind != .File || std.sys.Fs.resolve(path)? != path {
             scan.gap(id, .Foreign)
             continue
         }

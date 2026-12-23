@@ -12,8 +12,9 @@ pub struct Outcome { pub id: str, pub provider: adapters.Provider, pub scan: ada
 @derive(Copy, std.Eq, std.Show)
 pub enum Freshness {
     Current,
-    /// Something changed or could not be read after this time, in milliseconds.
-    Stale(i64),
+    /// Something changed or could not be read after this time, in milliseconds. There is no time when
+    /// a source has always had gaps.
+    Stale(Option<i64>),
     /// A source has never been read, or history on this machine has no source.
     Incomplete,
 }
@@ -64,12 +65,14 @@ pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.
     for w in wanted {
         let root = settled(w.root)
         let at = std.sys.Clock.wall().ns / 1000000
-        let seen = look(w.provider, root)
+        let options = w.options
+        if recovering(mut s, w.provider)? { options.recover = true }
+        let seen = look(w.provider, root, options.recover)
         let refused: Option<adapters.Reason> = .None
         let outcome = s.update() { mut s =>
             let id = bind(mut s, w.provider, root)?
             s.put_source(id, w.provider.name(), id, .Some(root.clone()))?
-            let scan = w.provider.scan(mut s, id, root, w.options)?
+            let scan = w.provider.scan(mut s, id, root, options)?
             s.put_scan(id, .Some(at), seen, std.json.encode(scan.gaps))?
             Outcome { id, provider: w.provider, scan }
         } catch {
@@ -147,16 +150,19 @@ priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str 
 pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
     let sources = s.sources()?
     if sources.is_empty() || !covers(sources, places) { return .Incomplete }
-    let oldest: Option<i64> = .None
+    let oldest: i64 = std.i64.MAX
+    let stale = false
+    let timed = true
     for source in sources {
         let .Some(root) = source.root else { continue }
         let .Some(read) = source.read_ms else { return .Incomplete }
-        let since: Option<i64> = if source.gaps != "[]" { .Some(source.complete_ms ?? read) } else {
-            if moved_on(source, root) { .Some(read) } else { .None }
-        }
-        if since is .Some(ms) && ms < (oldest ?? std.i64.MAX) { oldest = .Some(ms) }
+        if source.gaps == "[]" && !moved_on(source, root) { continue }
+        stale = true
+        let since: Option<i64> = if source.gaps == "[]" { .Some(read) } else { source.complete_ms }
+        if since is .Some(ms) { if ms < oldest { oldest = ms } } else { timed = false }
     }
-    if oldest is .Some(ms) { .Stale(ms) } else { .Current }
+    if !stale { return .Current }
+    .Stale(if timed { .Some(oldest) } else { .None })
 }
 
 /// Whether another run could change the index. A source that recall failed to read stays that way
@@ -174,13 +180,24 @@ pub fn worth_running(mut s: store.Store, places: [Wanted]) -> bool needs { sqlit
 /// Whether the files below `root` differ from what the last run saw.
 priv fn moved_on(source: store.Source, root: str) -> bool needs { std.sys.Fs } {
     let .Some(provider) = adapters.Provider.from_name(source.provider) else { return true }
-    look(provider, root) != source.fingerprint
+    look(provider, root, source.fingerprint.starts_with(RECOVERING)) != source.fingerprint
 }
 
 /// The fingerprint of the files below `root`. Files that cannot be reached have one too, so that a
 /// second failure is no change and restored access is.
-priv fn look(provider: adapters.Provider, root: str) -> str needs { std.sys.Fs } {
-    provider.fingerprint(root) catch { std.sys.IoError { .. } => "unreachable" }
+priv fn look(provider: adapters.Provider, root: str, recover: bool) -> str needs { std.sys.Fs } {
+    let seen = provider.fingerprint(root, recover) catch { std.sys.IoError { .. } => "unreachable" }
+    if recover { "$RECOVERING$seen" } else { seen }
+}
+
+/// Starts the fingerprint of a source that was scanned with recovery.
+priv const RECOVERING: str = "recover "
+
+/// Whether an earlier run asked for recovery. Every later run goes on with it, because otherwise the
+/// recovered threads would silently fall behind.
+priv fn recovering(mut s: store.Store, provider: adapters.Provider) -> bool needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    for known in s.sources()? { if known.provider == provider.name() && known.fingerprint.starts_with(RECOVERING) { return true } }
+    false
 }
 
 priv const UNCOVERED: [(str, str); 3] = [
