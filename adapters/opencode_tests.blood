@@ -48,36 +48,33 @@ fn with_source(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native
     body(mut s, source)?
 }
 
-test "follows a deletion, but not in a restored session" {
+test "keeps what OpenCode deletes, also in a restored session" {
     provide { sqlite.Native, std.sys.Host } {
         for restored in [false, true] {
             with_source() { mut s, source =>
                 let _ = scan(mut s, source)?
-                let before = rows(mut s)?.len()
+                let before = rows(mut s)?
                 if restored { s.update() { mut s => s.put_checkpoint("local-1", "ses_side", "")? }? }
                 change(source, "DELETE FROM session_message WHERE session_id = 'ses_side'")?
-                let found = scan(mut s, source)?
-                if restored {
-                    assert found == Scan { unchanged: 1, gaps: [Gap { session: "ses_side", reason: .Shrunk }] }
-                    assert rows(mut s)?.len() == before
-                } else {
-                    assert found == Scan { changed: 1, unchanged: 1 }
-                    assert rows(mut s)?.len() == before - 1
-                }
+                assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1 }
+                assert rows(mut s)? == before
+                assert scan(mut s, source)? == Scan { changed: 0, unchanged: 2 }
             }?
         }
     }
 }
 
-test "a restored session keeps a reply that OpenCode no longer has" {
+test "keeps the undone turns beside the ones that replace them" {
     provide { sqlite.Native, std.sys.Host } {
         with_source() { mut s, source =>
             let _ = scan(mut s, source)?
             let before = rows(mut s)?
-            s.update() { mut s => s.put_checkpoint("local-1", "ses_root", "")? }?
-            change(source, "DELETE FROM session_message WHERE id = (SELECT id FROM session_message WHERE session_id = 'ses_root' AND type = 'assistant' ORDER BY seq LIMIT 1)")?
-            assert scan(mut s, source)? == Scan { unchanged: 1, gaps: [Gap { session: "ses_root", reason: .Shrunk }] }
-            assert rows(mut s)? == before
+            change(source, "DELETE FROM session_message WHERE session_id = 'ses_root' AND seq >= 2; INSERT INTO session_message VALUES ('msg_new', 'ses_root', 'user', 12, 950, 950, '{\"text\":\"Keep it remote?\"}')")?
+            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1 }
+            let after = rows(mut s)?
+            assert after.len() == before.len() + 1
+            for row in before { assert after.contains(row) }
+            assert after.contains("ses_root/root/user/original/Keep it remote?")
         }?
     }
 }
@@ -134,7 +131,7 @@ test "a parent change in either direction changes visibility once" {
     }
 }
 
-test "follows edits, removals and moves, and keeps deleted sessions" {
+test "follows edits and moves, and keeps deleted messages and sessions" {
     provide { sqlite.Native, std.sys.Host } {
         with_source() { mut s, source =>
             let _ = scan(mut s, source)?
@@ -149,12 +146,12 @@ test "follows edits, removals and moves, and keeps deleted sessions" {
             assert rows(mut s)?[1] == "ses_root/root/assistant/original/Use files."
             change(source, "DELETE FROM session_message WHERE id = 'msg_3'")?
             assert scan(mut s, source)?.changed == 1
-            assert rows(mut s)?.len() == 6
+            assert rows(mut s)?.len() == 7
             change(source, "UPDATE session_v2 SET directory = '/moved' WHERE id = 'ses_side'")?
             assert scan(mut s, source)?.changed == 1
             change(source, "DELETE FROM session_message WHERE session_id = 'ses_side'; DELETE FROM session_v2 WHERE id = 'ses_side'")?
             assert scan(mut s, source)? == Scan { changed: 0, unchanged: 1 }
-            assert rows(mut s)?.len() == 6
+            assert rows(mut s)?.len() == 7
         }?
     }
 }

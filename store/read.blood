@@ -53,14 +53,6 @@ SELECT count(*), coalesce(max(kind = 'native'), 0), coalesce(max(ordinal), 0), m
     Held { count: natural(row[0])?, native: int(row[1])? != 0, prompts, reach: natural(row[2])?, times }
 }
 
-/// The native key of every message of a session.
-pub fn Store.message_keys(mut s: Store, source_id: str, native_id: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
-    let id = contract.derive_id("s", [source_id.clone(), native_id.clone()])
-    let out: Vec<str> = []
-    for row in s.db.query("SELECT native_key FROM messages WHERE session_id = ?", [.Text(id)])? { out.push(text(row[0])?) }
-    out
-}
-
 /// Whether the message `native_key` of a session is in the index.
 pub fn Store.has(mut s: Store, source_id: str, native_id: str, native_key: str) -> bool needs { sqlite.Native } fails { sqlite.Error } {
     let id = contract.derive_id("m", [source_id.clone(), native_id.clone(), native_key.clone()])
