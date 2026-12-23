@@ -391,6 +391,105 @@ test "after any work, an index that was kept up to date or restored equals a new
     }
 }
 
+/// One Codex thread. Codex has written `written` prompts, its rollout holds the first `disk` of them,
+/// and the index must hold the first `held`, or a version of the copy in Codex's own databases while
+/// it never read a rollout.
+struct Thread { id: str, written: u64, disk: Option<u64>, held: u64, copy: u64, recovered: Option<u64> }
+
+fn Thread.save(t: Thread, codex: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$codex/sessions/rollout-${t.id}.jsonl"
+    let .Some(n) = t.disk else {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        return
+    }
+    let asked: Vec<str> = []
+    for i in 0..n { asked.push("${t.id} $i") }
+    std.sys.Fs.write(path, std.bytes.of_str(rollout(asked).replace("\"id\":\"$THREAD\"", "\"id\":\"${t.id}\"")))?
+}
+
+/// What a finished run must do to the thread. Returns whether it is a gap.
+fn Thread.read(mut t: Thread, recover: bool) -> bool {
+    if t.disk is .Some(n) {
+        if n < t.held { return true }
+        t.held = n
+        t.recovered = .None
+    } else if recover && t.held == 0 { t.recovered = .Some(t.copy) }
+    false
+}
+
+test "no order of growth, loss, moves, interruptions, recovery and restores loses history" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut _unused, _opencode, start =>
+            change("$start/state_5.sqlite", "${std.sys.Fs.read_text("fixtures/sources/codex-state.sql")?} DELETE FROM threads; DELETE FROM thread_spawn_edges;")?
+            change("$start/thread_history_1.sqlite", "${std.sys.Fs.read_text("fixtures/sources/codex-history.sql")?} DELETE FROM thread_items;")?
+            let threads: Vec<Thread> = []
+            for id in [THREAD, OTHER] {
+                change("$start/state_5.sqlite", "INSERT INTO threads VALUES ('$id', 'sessions/rollout-$id.jsonl', '/demo', 'cli', 'user')")?
+                change("$start/thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('$id', 't1', 'i0', 1, 1, '{\"type\":\"userMessage\",\"id\":\"i0\",\"content\":[{\"type\":\"text\",\"text\":\"$id copy 0\"}]}', 'userMessage', 1)")?
+                threads.push(Thread { id: id.clone(), written: 1, disk: .None, held: 0, copy: 0, recovered: .None })
+            }
+            std.sys.Fs.remove("$start/sessions/rollout-$THREAD.jsonl")?
+            let state = seed % 2147483646 + 1
+            let codex = start.clone()
+            let recover = false
+            let s = store.Store.create("$start-0.db")?
+            defer s.close()
+            let halted: u64 = 0
+            for step in 1u64..30 {
+                let i = next(mut state, 2)
+                match next(mut state, 6) {
+                    0 | 1 => { threads[i].written += 1; threads[i].disk = .Some(threads[i].written) }
+                    2 => threads[i].disk = .None,
+                    3 => threads[i].disk = .Some(1 + next(mut state, threads[i].written)),
+                    4 => threads[i].disk = .Some(threads[i].written),
+                    _ => {
+                        threads[i].copy = step
+                        change("$codex/thread_history_1.sqlite", "UPDATE thread_items SET updated_at_ordinal = $step, item_json = '{\"type\":\"userMessage\",\"id\":\"i0\",\"content\":[{\"type\":\"text\",\"text\":\"${threads[i].id} copy $step\"}]}' WHERE thread_id = '${threads[i].id}'")?
+                    }
+                }
+                let ask = next(mut state, 10) == 0
+                threads[i].save(codex)?
+                let known = false
+                for t in threads { if t.held > 0 && t.disk is .Some(_) { known = true } }
+                if known && next(mut state, 4) == 0 {
+                    std.sys.Fs.rename(codex, "$start-$step")?
+                    codex = "$start-$step"
+                }
+                if known && next(mut state, 4) == 0 {
+                    let records: Vec<contract.Record> = []
+                    s.each_record() { r => records.push(r.clone()) }?
+                    let restored = store.Store.create("$start-$step.db")?
+                    defer restored.close()
+                    restored.update() { mut r => for record in records { r.restore(record)? } }?
+                    std.mem.swap(mut s, mut restored)
+                    recover = false
+                }
+                if next(mut state, 3) == 0 {
+                    let sources = s.sources()?
+                    if !sources.is_empty() {
+                        s.update() { mut s =>
+                            let _ = adapters.Provider.Codex.scan(mut s, sources[0].id, codex, adapters.Options { recover: true })?
+                            fail Halt {}
+                        } catch { Halt { .. } => { halted += 1 }, _ => ? }
+                    }
+                }
+                let found = run(mut s, [Wanted { provider: .Codex, root: codex.clone(), options: adapters.Options { recover: ask } }])?
+                recover = recover || ask
+                let gaps: u64 = 0
+                let want: Vec<str> = []
+                for j in 0..threads.len() {
+                    if threads[j].read(recover) { gaps += 1 }
+                    for n in 0..threads[j].held { want.push("${threads[j].id} $n") }
+                    if threads[j].recovered is .Some(copy) { want.push("${threads[j].id} copy $copy") }
+                }
+                want.sort()
+                assert bodies(mut s)? == want
+                assert found[0].scan.gaps.len() == gaps
+            }
+        }?
+    }
+}
+
 test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>

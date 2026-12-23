@@ -23,7 +23,7 @@ fn rows(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.E
         match r {
             .Session { id, native_id, origin, .. } => { sessions.insert(id.clone(), "$native_id/${name(origin)}") }
             .Message { session_id, role, origin, body, .. } => {
-                out.push("${sessions.lookup(session_id) ?? ""}/${name(role)}/${name(origin)}/$body")
+                out.push("${sessions.get_cloned(session_id) ?? ""}/${name(role)}/${name(origin)}/$body")
             }
             _ => {}
         }

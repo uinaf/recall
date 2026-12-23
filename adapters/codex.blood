@@ -29,7 +29,7 @@ priv fn scan_codex(mut s: store.Store, source_id: str, home: str, options: Optio
     let ids = folders.files.keys()
     ids.sort()
     for id in ids {
-        let .Some(files) = folders.files.lookup(id) else { continue }
+        let .Some(files) = folders.files.get_cloned(id) else { continue }
         let .Some(file) = preferred(files) else {
             scan.gap(id, .Collision)
             let _ = folders.seen.insert(id.clone())
@@ -81,7 +81,7 @@ priv fn survey(root: str, exclude: [str], mut scan: Scan) -> Folders needs { std
             }
             let .Some(id) = id else { continue }
             if stat.kind != .File || stat.len == 0 { continue }
-            let files = folders.files.lookup(id) ?? []
+            let files = folders.files.get_cloned(id) ?? []
             let list = files.clone()
             list.push(Transcript { path: entry.path.clone(), id: id.clone(), parent: .None, len: stat.len, modified: stat.modified.ns })
             folders.files.insert(id.clone(), list)

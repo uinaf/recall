@@ -28,12 +28,13 @@ priv const MAX_LINE: u64 = 1073741824
 pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
     let _ = ready(mut s)?
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
-    let lock = private_file("$dir/.lock", .ReadWriteCreateNoFollow)?
-    defer std.sys.Fs.close_quiet(move lock)
-    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch {
+    std.sys.Fs.with_lock("$dir/.lock", .ExclusiveNonBlocking) { => add(mut s, dir)? } catch {
         std.sys.IoError { kind: .WouldBlock, .. } => fail .Busy,
         _ => ?,
     }
+}
+
+priv fn add(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
     let pending = "$dir/$PENDING"
     if std.sys.Fs.exists(pending)? { std.sys.Fs.remove(pending)? }
     let gaps = s.lookup() { mut s =>
