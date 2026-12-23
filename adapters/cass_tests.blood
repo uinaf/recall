@@ -123,6 +123,27 @@ test "keeps the longest copy of a session that cass read twice" {
     }
 }
 
+test "keeps extra data that is not JSON as text, and refuses a negative position" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_export() { mut s, path =>
+            let whole = std.sys.Fs.read_text(EXPORT)?
+            let lines = whole.lines()
+            let at = 0u64
+            for i in 0..lines.len() { if lines[i].contains("Rename the binary") { at = i } }
+            let row = lines[at]
+            let odd = row.replace("{\"kind\":\"null\"}", "{\"kind\":\"text\",\"value\":\"not\\nJSON\"}")
+            assert odd != row
+            put(path, resealed(whole.replace(row, odd))?)?
+            assert copy_cass(mut s, path)? is .Some(_)
+            s.each_record() { r => assert contract.Record.decode(r.encode()) is .Some(_) }?
+            let early = row.replace("{\"kind\":\"integer\",\"value\":1}", "{\"kind\":\"integer\",\"value\":-1}")
+            assert early != row
+            put(path, resealed(whole.replace(row, early))?)?
+            assert copy_cass(mut s, path)? is .None
+        }?
+    }
+}
+
 test "live history replaces the copy from cass" {
     provide { sqlite.Native, std.sys.Host } {
         with_claude() { mut s, home =>

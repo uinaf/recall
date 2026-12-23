@@ -207,6 +207,24 @@ test "a missing source is a gap and does not stop the next one" {
     }
 }
 
+test "a folder that cannot be opened does not stop the next one" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            std.sys.Fs.make_dir_all("$codex/closed/home")?
+            let folder = std.sys.Fs.open("$codex/closed", .Read)?
+            defer std.sys.Fs.close_quiet(move folder)
+            std.sys.set_file_mode(folder, 0o000)?
+            defer { std.sys.set_file_mode(folder, 0o700) ?? () }
+            let places = both("$codex/closed/home/opencode.db", codex)
+            let found = refresh(mut s, places, false)?
+            assert found[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
+            assert found[1].scan == adapters.Scan { changed: 1 }
+            assert freshness(mut s, places)? == .Incomplete
+            assert !worth_running(mut s, places)?
+        }?
+    }
+}
+
 test "a corrected path leaves nothing behind" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
@@ -279,9 +297,9 @@ test "restored history continues when its live source is indexed" {
 test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>
-            assert uncovered(codex)? == []
+            assert uncovered(codex) == []
             std.sys.Fs.make_dir_all("$codex/.cursor/projects")?
-            assert uncovered(codex)? == [contract.Uncovered { provider: "cursor", path: "$codex/.cursor/projects" }]
+            assert uncovered(codex) == [contract.Uncovered { provider: "cursor", path: "$codex/.cursor/projects" }]
         }?
     }
 }

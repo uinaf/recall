@@ -71,6 +71,7 @@ priv fn next_line(src: [u8], mut at: u64) -> Option<std.json.Cursor> fails { std
 /// The bytes of `path`, or `None` when it cannot be read or was replaced meanwhile.
 priv fn read_whole(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let first = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if first.kind != .File { return .None }
     let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
     let last = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
     if grew(first, last) { .Some(bytes) } else { .None }
@@ -78,7 +79,7 @@ priv fn read_whole(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
 
 /// Whether a file that was read between two looks is one whole file: untouched, or only appended to.
 priv fn grew(first: std.sys.Stat, last: std.sys.Stat) -> bool {
-    first.kind == .File && last.kind == .File && first.inode == last.inode && first.dev == last.dev && last.len >= first.len
+    last.kind == .File && first.inode == last.inode && first.dev == last.dev && last.len >= first.len
         && (last.len > first.len || last.modified == first.modified)
 }
 
