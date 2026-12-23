@@ -15,7 +15,9 @@ usage: recall search --workspace DIR [--all] < keywords
        recall --version
 
 DIR is an absolute path. Search reads 1 to 12 keywords from standard input. It also finds
-conversations from other folders of the same Git repository, and lists them as `elsewhere`.
+conversations from other folders of the same Git repository, and lists them as `elsewhere`. It
+also searches what the agents wrote. `replies` lists the prompts that started those turns, and
+read ID --replies --from N with the `from` of a result starts at the message that matches.
 Read shows the prompt, with --reply the agent's last message before the next prompt, with --replies
 all of them in order, or with --before what the agent said before it. --from skips the first N
 characters of a long text.
@@ -450,11 +452,15 @@ priv fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native,
         sqlite.Error { code, .. } => fail broke(code, dir),
         _ => fail damaged(dir),
     }
-    let elsewhere = contract.Elsewhere { results: found.elsewhere.results, weak: if found.elsewhere.weak { .Some(true) } else { .None } }
     std.json.encode(contract.SearchReply {
         results: found.here.results, weak: if found.here.weak { .Some(true) } else { .None },
-        elsewhere: if elsewhere.results.is_empty() { .None } else { .Some(elsewhere) }, snapshot: at,
+        elsewhere: group(found.elsewhere), replies: group(found.replies), snapshot: at,
     })
+}
+
+priv fn group(found: query.Matches) -> Option<contract.Group> {
+    if found.results.is_empty() { return .None }
+    .Some(contract.Group { results: found.results.clone(), weak: if found.weak { .Some(true) } else { .None } })
 }
 
 priv fn read(within: query.Scope, id: str, part: query.Part, from: u64) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {

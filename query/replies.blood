@@ -1,0 +1,46 @@
+namespace query
+
+/// Fills the table with what the agent said in the turns that a visible prompt of the folder or its
+/// repository started. A forked session repeats a turn, and the copies have the same `turn`. The first
+/// one, from the folder itself if it has one, is no `copy`.
+priv fn gather_replies(mut s: store.Store, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error } {
+    let _ = s.ask("CREATE VIRTUAL TABLE temp.replies USING fts5(body, key UNINDEXED, prompt UNINDEXED, turn UNINDEXED, copy UNINDEXED, $TOKENIZER)", [])?
+    let _ = s.ask("""
+INSERT INTO temp.replies(body, key, prompt, turn, copy) SELECT r.body, r.key, p.key, p.turn, p.turn != p.place
+FROM (SELECT *, min(place) OVER (PARTITION BY $SAME) AS turn FROM (
+  SELECT m.key, m.session_id, m.ordinal, m.id, m.body, m.time_ms, x.provider, (NOT $HERE) || m.id AS place, $NTH
+  $FOUND $STARTS
+)) p $ANSWERS
+""", params)?
+}
+
+/// The prompts of the turns that match best, each with the best message of its turn.
+priv fn replied(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let out: Vec<contract.Reference> = []
+    for row in s.ask("""
+SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, s.workspace, m.session_id, b.key
+FROM (SELECT key, prompt, rank AS score, row_number() OVER (PARTITION BY turn ORDER BY rank, copy, rowid) AS nth FROM temp.replies WHERE replies MATCH ?) b
+JOIN messages m ON m.key = b.prompt JOIN sessions s ON s.id = m.session_id JOIN sources x ON x.id = s.source_id
+WHERE b.nth = 1 ORDER BY b.score, m.time_ms DESC, m.id LIMIT ?
+""", [.Text(expression.clone()), .Int(contract.MAX_RESULTS.to_i64())])? {
+        let bodies: Vec<str> = []
+        let hit: u64 = 0
+        for r in s.ask("SELECT r.body, r.key $ANSWERED ORDER BY r.ordinal", [row[6].clone(), row[3].clone()])? {
+            if r[1] == row[7] { hit = bodies.len() }
+            bodies.push(text(r[0])?)
+        }
+        let (shown, places) = masked_parts(bodies)
+        let from: u64 = 0
+        for _ in shown[..places[hit].from].chars() { from += 1 }
+        let folder = text(row[5])?
+        out.push(contract.Reference {
+            id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
+            index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
+            date: moment(row[4]),
+            excerpt: passage(mut s, shown[places[hit].from..places[hit].to].clone(), expression)?,
+            folder: if folder == scope.workspaces.0 || folder == scope.workspaces.1 { .None } else { .Some(folder) },
+            from: if from > 0 { .Some(from) } else { .None },
+        })
+    }
+    out
+}

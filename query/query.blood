@@ -49,9 +49,9 @@ pub struct Matches {
     pub weak: bool = false
 }
 
-/// What is in the folder itself, and in the rest of its repository.
+/// What is in the folder itself, in the rest of its repository, and in what the agent said in both.
 @derive(std.Eq, std.Show)
-pub struct Found { pub here: Matches, pub elsewhere: Matches }
+pub struct Found { pub here: Matches, pub elsewhere: Matches, pub replies: Matches = Matches { results: [] } }
 
 priv const VISIBLE: str = """
 FROM sessions s JOIN messages m ON m.session_id = s.id JOIN sources x ON x.id = s.source_id
@@ -59,6 +59,11 @@ WHERE m.role = 'user' AND (?1 OR (m.origin = 'original' AND s.origin = 'root'))
 """
 priv const HERE: str = "s.workspace IN (?2, ?3)"
 priv const ELSEWHERE: str = "s.repository IN (?4, ?5) AND s.workspace NOT IN (?2, ?3, '')"
+
+/// The prompts that one search has found to be visible, so that it looks through every session only once.
+priv const FOUND: str = """
+FROM temp.visible v CROSS JOIN messages m ON m.key = v.key JOIN sessions s ON s.id = m.session_id JOIN sources x ON x.id = s.source_id WHERE
+"""
 
 /// The values for [[VISIBLE]], [[HERE]] and [[ELSEWHERE]]. When Git knows nothing about the folder, such as
 /// one that is gone, the repository is the one that its conversations agree on.
@@ -84,17 +89,24 @@ pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Found needs { 
         let out = Found { here: Matches { results: [] }, elsewhere: Matches { results: [] } }
         if kept.is_empty() { return out }
         let params = bindings(mut s, scope)?
+        let _ = s.ask("CREATE TEMP TABLE visible AS SELECT m.key $VISIBLE AND ($HERE OR $ELSEWHERE) ORDER BY m.key", params)?
         gather(mut s, "prompts", "SELECT 1 WHERE 0", HERE, params[..3])?
-        out.here = matches(mut s, "prompts", kept, true)?
-        if params[3] == .Null && params[4] == .Null { return out }
-        let _ = s.ask("CREATE TEMP TABLE near AS SELECT m.time_ms, m.key FROM temp.prompts p JOIN messages m ON m.key = p.rowid", [])?
-        let _ = s.ask("CREATE INDEX temp.near_time ON near(time_ms)", [])?
-        gather(mut s, "others", COPIED, ELSEWHERE, params)?
-        out.elsewhere = matches(mut s, "others", kept, out.here.weak || out.here.results.is_empty())?
-        for r in mut out.elsewhere.results {
-            let place = s.ask("SELECT s.workspace FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = ?", [.Text(r.id.clone())])?
-            r.folder = .Some(text(place[0][0])?)
+        out.here = matches(mut s, kept, true) { mut s, expression => ranked(mut s, "prompts", expression)? }?
+        let or_weak = out.here.weak || out.here.results.is_empty()
+        if params[3] != .Null || params[4] != .Null {
+            let _ = s.ask("CREATE TEMP TABLE near AS SELECT m.time_ms, m.key FROM temp.prompts p JOIN messages m ON m.key = p.rowid", [])?
+            let _ = s.ask("CREATE INDEX temp.near_time ON near(time_ms)", [])?
+            gather(mut s, "others", COPIED, ELSEWHERE, params)?
+            out.elsewhere = matches(mut s, kept, or_weak) { mut s, expression => ranked(mut s, "others", expression)? }?
+            for r in mut out.elsewhere.results {
+                let place = s.ask("SELECT s.workspace FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = ?", [.Text(r.id.clone())])?
+                r.folder = .Some(text(place[0][0])?)
+            }
         }
+        gather_replies(mut s, params[..3])?
+        out.replies = matches(mut s, kept, or_weak && (out.elsewhere.weak || out.elsewhere.results.is_empty())) { mut s, expression =>
+            replied(mut s, scope, expression)?
+        }?
         out
     } }?
 }
@@ -105,12 +117,18 @@ SELECT 1 FROM temp.near n JOIN messages y ON y.key = n.key JOIN sessions t ON t.
 WHERE n.time_ms = m.time_ms AND y.body = m.body AND z.provider = x.provider
 """
 
-priv fn matches(mut s: store.Store, table: str, terms: [str], or_weak: bool) -> Matches needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
-    let results = ranked(mut s, table, match_expression(terms))?
+priv fn matches(mut s: store.Store, terms: [str], or_weak: bool, find: |mut store.Store, str| -> Vec<contract.Reference> fails E) -> Matches needs { sqlite.Native } fails { sqlite.Error, store.Problem, E } {
+    let results = find(mut s, match_expression(terms))?
     if !results.is_empty() || terms.len() == 1 || !or_weak { return Matches { results } }
-    let results = ranked(mut s, table, any_of(terms))?
+    let results = find(mut s, any_of(terms))?
     Matches { weak: !results.is_empty(), results }
 }
+
+/// The columns that tell one message from another. A copy in a forked session has the same.
+priv const SAME: str = "provider, body, coalesce(time_ms, id), nth"
+
+/// Tells equal messages of one session apart.
+priv const NTH: str = "row_number() OVER (PARTITION BY m.session_id, m.body, m.time_ms ORDER BY m.ordinal) AS nth"
 
 /// The text table is temporary, so ending the lookup drops it. A forked session repeats earlier
 /// prompts with their time, and only one session's copy counts.
@@ -120,9 +138,8 @@ priv fn gather(mut s: store.Store, table: str, without: str, group: str, params:
     let _ = s.ask("""
 INSERT INTO temp.$table(rowid, body) SELECT key, body FROM (
   SELECT key, body, min(id) FROM (
-    SELECT m.key, m.id, m.body, m.time_ms, x.provider,
-      row_number() OVER (PARTITION BY m.session_id, m.body, m.time_ms ORDER BY m.ordinal) AS nth $VISIBLE AND $group AND NOT EXISTS ($without)
-  ) GROUP BY provider, body, coalesce(time_ms, id), nth
+    SELECT m.key, m.id, m.body, m.time_ms, x.provider, $NTH $FOUND $group AND NOT EXISTS ($without)
+  ) GROUP BY $SAME
 ) ORDER BY key
 """, params)?
 }
@@ -185,12 +202,19 @@ pub fn read(mut s: store.Store, scope: Scope, id: str, part: Part = .Prompt, fro
     s.lookup() { mut s => turn(mut s, scope, id, part, from)? }?
 }
 
-/// What the agent said after the message at `?2` of the session `?1`, up to the next prompt.
-priv const ANSWERS: str = """
-FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
-  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND ordinal > ?2
-    AND CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END), 9223372036854775807)
+/// Whether a message starts a turn. A prompt that was queued does not.
+priv const STARTS: str = """
+CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END
 """
+
+/// Joins what the agent said after each message `p`, up to the next prompt, as `r`.
+priv const ANSWERS: str = """
+CROSS JOIN messages r ON r.session_id = p.session_id AND r.role = 'assistant' AND r.body != '' AND r.ordinal > p.ordinal
+  AND r.ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = p.session_id AND ordinal > p.ordinal AND $STARTS), 9223372036854775807)
+"""
+
+/// [[ANSWERS]] of the message at `?2` of the session `?1`.
+priv const ANSWERED: str = "FROM (SELECT ?1 AS session_id, ?2 AS ordinal) p $ANSWERS"
 
 priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -> Passage needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = bindings(mut s, scope)?
@@ -204,8 +228,8 @@ priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -
 SELECT body, partial FROM messages WHERE session_id = ? AND role = 'assistant' AND body != '' AND ordinal < ?
 ORDER BY ordinal DESC LIMIT 1
 """, place)?,
-        .Reply => s.ask("SELECT body, partial $ANSWERS ORDER BY ordinal DESC LIMIT 1", place)?,
-        .Replies => s.ask("SELECT body, partial $ANSWERS ORDER BY ordinal", place)?,
+        .Reply => s.ask("SELECT r.body, r.partial $ANSWERED ORDER BY r.ordinal DESC LIMIT 1", place)?,
+        .Replies => s.ask("SELECT r.body, r.partial $ANSWERED ORDER BY r.ordinal", place)?,
     }
     if said.is_empty() { fail .NoReply }
     let bodies: Vec<str> = []
@@ -217,7 +241,7 @@ ORDER BY ordinal DESC LIMIT 1
     let (shown, truncated) = cut(masked_all(bodies), from, contract.EXCERPT_CHARS)
     let replies: Option<u64> = .None
     if part == .Reply || part == .Replies {
-        if s.ask("SELECT count(*) $ANSWERS", place)?[0][0] is .Int(n) && n > 1 { replies = .Some(n.to_u64()) }
+        if s.ask("SELECT count(*) $ANSWERED", place)?[0][0] is .Int(n) && n > 1 { replies = .Some(n.to_u64()) }
     }
     let prompt = found[0]
     Passage {

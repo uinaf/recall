@@ -96,6 +96,7 @@ expect 0 "$(read_as "$asked" 1 "Yes. Use SQLite.")" read "$asked" --workspace /d
 echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\",\"excerpt\":\"Keep the index local?\"}]}" search --workspace /demo
 expect 0 "$(read_as "$asked" 1 "Keep the index local?")" read "$asked" --workspace /./demo//.
 echo 'child' | expect 0 '{"v":1,"results":[]}' search --workspace /demo
+echo 'yes sqlite' | expect 0 "{\"v\":1,\"results\":[],\"replies\":{\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\",\"excerpt\":\"Yes. Use SQLite.\"}]}}" search --workspace /demo
 for word in --help -h help; do
   echo "$word" | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 done
@@ -104,6 +105,8 @@ done
 linked=$(find_id linked "$home/link")
 expect 0 "$(read_as "$linked" 4 "It is kept." | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --reply
 expect 0 "$(read_as "$linked" 4 'I will look.\n\nIt is kept.' | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --replies
+echo 'is kept' | run search --workspace "$home/link" | grep -q "\"replies\":{\"results\":\[{\"id\":\"$linked\".*\"from\":14}" || { echo "a search does not say where a reply starts" >&2; exit 1; }
+expect 0 "$(read_as "$linked" 4 "It is kept." | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --replies --from 14
 
 chmod -R a-w "$home/.local"
 expect 0 "$(read_as "$asked" 1 "Yes. Use SQLite.")" read "$asked" --workspace /demo --reply

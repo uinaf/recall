@@ -1,0 +1,209 @@
+namespace query
+
+const OTHER: str = "m07ec21a07eeec1c9"
+const CHILD: str = "ma6a6369f2a244161"
+
+/// Adds what the agent said right after the message `after` of the same session.
+fn add(mut s: store.Store, after: str, id: str, body: str, time_ms: i64 = 1767348005000) needs { sqlite.Native } fails { sqlite.Error } {
+    change(mut s, "UPDATE messages SET ordinal = ordinal + 1000 WHERE session_id = (SELECT session_id FROM messages WHERE id = ?1) AND ordinal > (SELECT ordinal FROM messages WHERE id = ?1)", [.Text(after.clone())])?
+    change(mut s, """
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata)
+SELECT ?2, session_id, ordinal + 1, 'assistant', 'original', ?3, ?4, ?2, 'native', 0, '{}' FROM messages WHERE id = ?1
+""", [.Text(after.clone()), .Text(id.clone()), .Text(body.clone()), .Int(time_ms)])?
+}
+
+fn share(mut s: store.Store) needs { sqlite.Native } fails { sqlite.Error } {
+    change(mut s, "UPDATE sessions SET repository = 'a.b/app', evidence = 'git' WHERE workspace = '/demo/other'", [])?
+}
+
+fn said(mut s: store.Store, scope: Scope, keywords: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    [r.id.clone() for r in search(mut s, scope, keywords)?.replies.results]
+}
+
+test "finds what the agent wrote and cites the prompt" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            answer(mut s, ["I will look.", "The harbour lights need SQLite.", "The harbour got its lights, and more words."])?
+            let found = search(mut s, demo(false), "harbour lights")?
+            assert found.here.results.is_empty() && found.elsewhere.results.is_empty()
+            assert found.replies == Matches { results: [contract.Reference {
+                id: ASKED, session: "s2", source: "codex", index: 4, date: .Some("2026-01-02T10:00:00Z"),
+                excerpt: "The harbour lights need SQLite.", from: .Some(14),
+            }] }
+            assert read(mut s, demo(false), ASKED, .Replies, 14)?.excerpt.text.starts_with("The harbour lights need SQLite.")
+            let first = search(mut s, demo(false), "will look")?.replies.results
+            assert first.len() == 1 && first[0].from is .None && first[0].excerpt == "I will look."
+        }?
+    }
+}
+
+test "counts only what follows a visible prompt" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            add(mut s, CHILD, "in-child", "The harbour lights")?
+            assert said(mut s, demo(false), "harbour lights")? == []
+            assert said(mut s, demo(true), "harbour lights")? == [CHILD]
+            assert said(mut s, demo(false), "SQLite")? == [ASKED]
+            change(mut s, "UPDATE messages SET origin = 'synthetic' WHERE id = ?", [.Text(ASKED)])?
+            assert said(mut s, demo(false), "SQLite")? == []
+            assert said(mut s, demo(true), "SQLite")? == [ASKED]
+            change(mut s, "UPDATE messages SET origin = 'original' WHERE id = ?", [.Text(ASKED)])?
+            change(mut s, "UPDATE messages SET role = 'tool' WHERE id = ?", [.Text(REPLIED)])?
+            assert said(mut s, demo(true), "SQLite")? == []
+        }?
+    }
+}
+
+test "a turn goes on after a queued prompt and ends at a command, as in a read" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            answer(mut s, ["First.", "Also this?", "The harbour lights"])?
+            assert said(mut s, demo(false), "harbour lights")? == [ASKED]
+            change(mut s, "UPDATE messages SET role = 'user' WHERE id = 'extra-1'", [])?
+            assert said(mut s, demo(false), "harbour lights")? == ["extra-1"]
+            change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = 'extra-1'", [])?
+            assert said(mut s, demo(false), "harbour lights")? == [ASKED]
+            change(mut s, "UPDATE messages SET role = 'system', metadata = '{\"command\":true}' WHERE id = 'extra-1'", [])?
+            assert said(mut s, demo(true), "harbour lights")? == []
+            change(mut s, "UPDATE messages SET metadata = '{}' WHERE id = 'extra-1'", [])?
+            assert said(mut s, demo(false), "harbour lights")? == [ASKED]
+        }?
+    }
+}
+
+test "searches the replies of the whole repository, and a copy counts once" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            add(mut s, OTHER, "there", "The harbour lights")?
+            assert said(mut s, app("/demo"), "harbour lights")? == []
+            share(mut s)?
+            let found = search(mut s, app("/demo"), "harbour lights")?.replies.results
+            assert found.len() == 1 && found[0].id == OTHER && found[0].folder == .Some("/demo/other")
+            answer(mut s, ["The harbour lights"])?
+            assert said(mut s, app("/demo"), "harbour lights")?.len() == 2
+            change(mut s, "UPDATE messages SET time_ms = (SELECT time_ms FROM messages WHERE id = ?1) WHERE id = ?2", [.Text(ASKED), .Text(OTHER)])?
+            change(mut s, "UPDATE messages SET time_ms = (SELECT time_ms FROM messages WHERE id = 'extra-0') WHERE id = 'there'", [])?
+            for (folder, id) in [("/demo", ASKED), ("/demo/other", OTHER)] {
+                let one = search(mut s, app(folder), "harbour lights")?.replies.results
+                assert one.len() == 1 && one[0].id == id && one[0].folder is .None
+                change(mut s, "UPDATE sessions SET repository = 'a.b/app', evidence = 'git' WHERE workspace = '/demo'", [])?
+            }
+            add(mut s, "there", "later", "The harbour lights went out")?
+            add(mut s, "extra-0", "later-here", "Nothing else")?
+            assert said(mut s, app("/demo"), "harbour went")? == [OTHER]
+            assert said(mut s, app("/demo"), "harbour lights")?.len() == 1
+        }?
+    }
+}
+
+test "weak replies never join strong matches" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let weak = search(mut s, demo(false), "SQLite absent")?
+            assert weak.here.results.is_empty() && weak.replies.weak && weak.replies.results.len() == 1
+            assert search(mut s, demo(false), "index SQLite")?.replies.weak
+            assert search(mut s, demo(false), "index local SQLite")?.replies == Matches { results: [] }
+            let strong = search(mut s, demo(false), "index yes SQLite")?
+            assert strong.here.weak && !strong.replies.weak && strong.replies.results.len() == 1
+            assert search(mut s, demo(false), "index local yes SQLite")?.replies.results.len() == 1
+            assert !search(mut s, demo(false), "SQLite")?.replies.weak
+            share(mut s)?
+            say(mut s, OTHER, "Over there")?
+            assert search(mut s, app("/demo"), "over there SQLite")?.replies == Matches { results: [] }
+        }?
+    }
+}
+
+test "an excerpt hides what a read of all replies hides" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            answer(mut s, ["The password is hunter2.", "Log in to the harbour with hunter2 now."])?
+            let hit = search(mut s, demo(false), "harbour log")?.replies.results[0].clone()
+            assert (hit.excerpt, hit.from) == ("Log in to the harbour with [hidden] now.", .Some(26))
+            answer(mut s, ["Now the password:", "correct horse harbour lights"])?
+            let split = search(mut s, demo(false), "harbour lights")?.replies.results[0].clone()
+            let from = split.from ?? 0
+            assert split.excerpt == "[hidden]"
+            assert read(mut s, demo(false), ASKED, .Replies, from)?.excerpt.text == "[hidden]"
+        }?
+    }
+}
+
+priv const MARKS: [str; 5] = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+priv const PIECES: [str; 14] = [
+    "é", "🐦‍⬛ ", "The password is hunter2.", "password:", " hunter2 ", "ghp_abc123", "\n\n", " ", "İstanbul günlüğü. ", "token = ",
+    "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "https://me:pw@", "Plain words here. ",
+]
+
+@overflow(wrap)
+fn draw(mut state: u64, below: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    (state >> 33) % below
+}
+
+fn whole(mut s: store.Store, id: str) -> str needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let page = read(mut s, demo(false), id, .Replies, from)?.excerpt
+        out.push(page.text)
+        from += contract.EXCERPT_CHARS
+        if !page.truncated { return out }
+    }
+}
+
+test "a read from any hit starts at the message that matches" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let state = seed
+            for _ in 0..12 {
+                let count = 1 + draw(mut state, MARKS.len())
+                let target = draw(mut state, count)
+                let bodies: Vec<str> = []
+                for i in 0..count {
+                    let body = if draw(mut state, 4) == 0 { "" } else { "${MARKS[i]} " }
+                    if i == target { body = "${MARKS[i]} harbour lights " }
+                    for _ in 0..draw(mut state, 6) { body.push(PIECES[draw(mut state, PIECES.len())]) }
+                    if draw(mut state, 5) == 0 { body.push("ü ".repeat(1500)) }
+                    if draw(mut state, 3) == 0 { body.push("password:") }
+                    bodies.push(body)
+                }
+                answer(mut s, bodies)?
+                let hits = search(mut s, demo(false), "harbour lights")?.replies.results
+                assert hits.len() == 1 && hits[0].id == ASKED
+                let from = hits[0].from ?? 0
+                let all = whole(mut s, ASKED)?
+                let page = read(mut s, demo(false), ASKED, .Replies, from)?.excerpt.text
+                assert page.starts_with("${MARKS[target]} harbour lights") || page.starts_with(HIDDEN)
+                assert page == cut(all, from, contract.EXCERPT_CHARS).0
+                let before = cut(all, 0, from).0
+                let after = cut(all, from, all.len()).0
+                for i in 0..count { assert !(if i < target { after } else { before }).contains(MARKS[i]) }
+                let shown = hits[0].excerpt.clone()
+                let core = (shown.strip_prefix("…") ?? shown).clone()
+                core = (core.strip_suffix("…") ?? core).clone()
+                assert !core.is_empty() && one_line(after).contains(core.trim())
+            }
+        }?
+    }
+}
+
+test "what the agent wrote never changes the prompts that a search finds" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            share(mut s)?
+            let state = seed
+            let words = ["index", "local", "keep", "backup", "harbour", "SQLite"]
+            let bodies = ["${words[draw(mut state, 6)]} ${words[draw(mut state, 6)]}" for _ in 0..8]
+            let asked = ["${words[draw(mut state, 6)]} ${words[draw(mut state, 6)]} ${words[draw(mut state, 6)]}" for _ in 0..8]
+            answer(mut s, ["", "", "", "", "", "", "", ""])?
+            let before = [search(mut s, app("/demo"), terms)? for terms in asked]
+            for i in 0..bodies.len() { say(mut s, "extra-$i", bodies[i])? }
+            for i in 0..asked.len() {
+                let after = search(mut s, app("/demo"), asked[i])?
+                assert after.here == before[i].here && after.elsewhere == before[i].elsewhere
+                assert before[i].replies.results.is_empty()
+            }
+        }?
+    }
+}

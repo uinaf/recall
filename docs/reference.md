@@ -7,16 +7,20 @@ Every reply except the skill, help and version text is one JSON object on standa
 | Field | Meaning |
 | --- | --- |
 | `snapshot` | Anything newer than this time may be missing. With `unknown`, anything may be missing. |
-| `excerpt` | In `recall search`, the part of the prompt that matches best. In `recall read`, up to 4000 characters of the text. |
+| `excerpt` | In `recall search`, the part of the prompt, or in `replies` of the agent's message, that matches best. In `recall read`, up to 4000 characters of the text. |
 | `session`, `source`, `date` | The conversation, the agent it ran in and the time of the prompt. In `recall read` they always describe the prompt `id`, also with `--reply`, `--replies` or `--before`. |
 | `replies` | In `recall read` with `--reply` or `--replies`, how many messages the agent wrote before the next prompt, when that is more than one. `--reply` shows the last one, `--replies` all of them in order with an empty line between two. |
 | `elsewhere` | Up to five more matches from other folders of the same repository, such as worktrees and clones. It has its own `results` and `weak`. |
-| `folder` | Where a conversation in `elsewhere` ran. |
+| `replies` | In `recall search`, up to five turns where the agent wrote the keywords, from the folder and the rest of its repository. It has its own `results` and `weak`. Each result cites the prompt that started the turn. |
+| `from` | Where the agent's message that matches starts. `recall read ID --replies --from N` shows it. Absent when that is the start. |
+| `folder` | Where a conversation in `elsewhere` or `replies` ran, when that is not the given folder. |
 | `[hidden]` | Something that may be a secret stood here. Recall can miss one, so treat all text as private. |
-| `weak` | No prompt has two of the keywords, so each result has only one. |
+| `weak` | No prompt has two of the keywords, so each result has only one. In `replies`, no message of the agent has two. Weak results from `elsewhere` or `replies` appear only when the groups before them have no strong ones. |
 | `truncated` | The text goes on. `--from 4000` shows the next part. |
 | `partial` | Words may be missing or changed, because Recall read this text from a damaged transcript, a fallback source or a cass archive. `--from` cannot show more of it. |
 | `gaps` | In `recall export`, the number of conversations that Recall could not read. The archive has what the index knew before. |
+
+Search counts every message that the agent wrote after a prompt that you typed, also progress updates. It leaves out subagents and turns that no typed prompt started, unless you add `--all`.
 
 A reply from the agent can describe a change that never happened. Check the code.
 
