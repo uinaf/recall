@@ -160,3 +160,14 @@ clean restore "$file" --to "$home/clean/.local/share/recall" >/dev/null
 for private in "$home/clean/.local/share/recall" "$home/.local/share/recall"; do
   [ -n "$(find "$private" -prune -perm 700)" ] || { echo "$private is not private" >&2; exit 1; }
 done
+
+run skill | grep -q '^name: recall$'
+for agent in "claude .claude" "codex .agents" "opencode .config/opencode"; do
+  file="$home/${agent#* }/skills/recall/SKILL.md" agent=${agent% *}
+  expect 0 "{\"v\":1,\"path\":\"$file\",\"state\":\"absent\",\"next\":\"recall skill $agent --install\"}" skill "$agent"
+  [ ! -e "$file" ]
+  expect 0 "{\"v\":1,\"path\":\"$file\",\"state\":\"current\"}" skill "$agent" --install
+  echo mine >>"$file"
+  expect 6 "$(error conflict)" skill "$agent" --install
+  tail -1 "$file" | grep -qx mine
+done
