@@ -1,0 +1,7 @@
+Package {
+    name: "recall"
+    version: "0.0.0"
+    entry: "recall.main"
+    caps: [.Env, .Stdio]
+    deps: [Dep { name: "sqlite", caps: [], allow_ffi: true }]
+}

@@ -1,0 +1,21 @@
+namespace recall
+
+const VERSION: str = "0.0.0"
+
+fn version_line(sqlite_version: str) -> str {
+    "recall $VERSION (sqlite $sqlite_version)\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--version" {
+        provide { sqlite.Native } { std.sys.Stdio.write_out(version_line(sqlite.version()))? }
+        return 0
+    }
+    std.sys.Stdio.eprintln("usage: recall --version")
+    2
+}
+
+test "names the program and the SQLite it embeds" {
+    assert version_line("3.55.0") == "recall 0.0.0 (sqlite 3.55.0)\n"
+}

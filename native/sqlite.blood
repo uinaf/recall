@@ -1,0 +1,18 @@
+/// Bindings to the SQLite amalgamation compiled into this package.
+namespace sqlite
+
+pub extern service Native {
+    fn version_number() -> i32 = "sqlite3_libversion_number"
+    fn compile_option_used(name: std.ffi.CStr) -> i32 = "sqlite3_compileoption_used"
+}
+
+/// The linked SQLite version, such as `3.55.0`.
+pub fn version() -> str needs { Native } {
+    let n = Native.version_number()
+    "${n / 1000000}.${n / 1000 % 1000}.${n % 1000}"
+}
+
+/// Whether the linked SQLite includes FTS5.
+pub fn has_fts5() -> bool needs { Native } {
+    Native.compile_option_used(c"ENABLE_FTS5") == 1
+}

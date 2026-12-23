@@ -4,7 +4,7 @@
 
 An agent-first CLI for finding and citing local coding conversations.
 
-**Planning stage.** There is no installable build yet. The [roadmap](https://github.com/uinaf/recall/issues/1) starts with a portability check for [Blood](https://github.com/anomalyco/blood) and SQLite FTS5.
+**Early development.** The binary only reports its version so far. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks search, reading and archives.
 
 ## Proposed workflow
 
@@ -19,5 +19,19 @@ recall read m7 --workspace "$PWD" --reply
 `m7` stands in for an ID returned by search. An assistant reply can describe an intended change. Check the implementation before reporting that it shipped.
 
 The first adapters will target OpenCode and Codex. The plan includes a bundled skill and verified archives for offline recovery.
+
+## Build
+
+Install [mise](https://mise.jdx.dev) and a C toolchain that meets [Blood's platform requirements](https://github.com/anomalyco/blood#get-started), then run:
+
+```sh
+mise trust && mise install
+mise run verify
+dist/recall --version
+```
+
+[`mise.lock`](mise.lock) pins the Blood compiler. [`build/fetch-sqlite.sh`](build/fetch-sqlite.sh) pins the SQLite source compiled into the binary.
+
+## Contributing
 
 Use synthetic examples in issues. Keep real transcripts, private paths and credentials off GitHub.
