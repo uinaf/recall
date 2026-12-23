@@ -1,24 +1,53 @@
 name: Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the tested archives. Otherwise this is a rehearsal.
-        type: boolean
-        default: false
   pull_request:
-    paths: [packaging/**, .github/workflows/release.yml]
+    paths: [packaging/**, .releaserc.json, .github/workflows/release.yml]
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'pull_request' && github.ref || format('{0}-main', github.repository) }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
+  plan:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.new_release_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: next
+        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        with:
+          semantic_version: 26.0.3
+          dry_run: true
+          extra_plugins: |
+            @semantic-release/commit-analyzer@14.0.0
+            @semantic-release/release-notes-generator@15.0.1
+            @semantic-release/exec@8.0.1
+            @semantic-release/github@13.0.2
+            conventional-changelog-conventionalcommits@10.4.3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
   build:
     name: Build on ${{ matrix.runner }}
+    needs: plan
+    if: >-
+      !cancelled() && (needs.plan.result == 'skipped' ||
+      needs.plan.result == 'success' && (needs.plan.outputs.version != '' || github.event_name == 'workflow_dispatch'))
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
@@ -31,6 +60,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: packaging/stamp.sh "$VERSION"
+        env:
+          VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
       - run: mise run verify
       - run: packaging/pack.sh dist/recall dist/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -42,7 +74,8 @@ jobs:
 
   trial:
     name: Install on ${{ matrix.runner }}
-    needs: build
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
@@ -54,6 +87,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: packaging/stamp.sh "$VERSION"
+        env:
+          VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ matrix.runner }}
@@ -61,27 +97,45 @@ jobs:
       - run: packaging/trial.sh release/*.tar.gz
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: trial
+    needs: [plan, trial]
+    if: ${{ !cancelled() && needs.trial.result == 'success' && needs.plan.outputs.version != '' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
           merge-multiple: true
-      - name: Publish the tested archives
-        working-directory: release
+      - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        with:
+          semantic_version: 26.0.3
+          extra_plugins: |
+            @semantic-release/commit-analyzer@14.0.0
+            @semantic-release/release-notes-generator@15.0.1
+            @semantic-release/exec@8.0.1
+            @semantic-release/github@13.0.2
+            conventional-changelog-conventionalcommits@10.4.3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Check the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.plan.outputs.version }}
         run: |
+          tag=$(git ls-remote origin "refs/tags/$TAG")
+          if [ -z "$tag" ]; then
+            echo "main moved on, so a newer run releases this commit"
+            exit 0
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
+          mkdir published
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
+          cd published
           test "$(ls ./*.tar.gz | wc -l)" -eq 3
-          sha256sum -c ./*.sha256
-          version=$(ls recall-*-linux-x64.tar.gz | sed 's/^recall-\(.*\)-linux-x64.tar.gz$/\1/')
-          test "$version" != 0.0.0
-          cat ./*.sha256 > SHA256SUMS
-          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "v$version" --generate-notes ./*.tar.gz SHA256SUMS
-          gh release edit "v$version" --draft=false
+          sha256sum -c SHA256SUMS
