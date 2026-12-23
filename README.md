@@ -4,7 +4,7 @@
 
 An agent-first CLI for finding and citing local coding conversations.
 
-**Early development.** Recall reads OpenCode and Codex history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks the bundled skill and more agents.
+**Early development.** Recall reads OpenCode, Codex and Claude Code history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks the bundled skill and more agents.
 
 ## Use
 
@@ -36,7 +36,7 @@ RECALL_HOME=~/recall-restored recall doctor
 ```
 
 - Export refuses an index with gaps, and keeps the newest two archives.
-- Restore only fills a new index. It never changes the files that OpenCode or Codex own.
+- Restore only fills a new index. It never changes the files that the agents own.
 - Archives are plain text that only you can read. Encrypt them before they leave the machine.
 
 ## Privacy

@@ -141,16 +141,20 @@ fn home() -> str needs { std.sys.Env } fails { Failed } {
     fail Failed { code: .Internal }
 }
 
+fn set_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(dir) && dir.starts_with("/") { return dir }
+    fallback.clone()
+}
+
 /// Where each agent keeps its history by default.
 fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails { Failed } {
     let base = home()?
-    let data = "$base/.local/share"
-    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && dir.starts_with("/") { data = dir }
-    let codex = "$base/.codex"
-    if std.sys.Env.var("CODEX_HOME") is .Some(dir) && dir.starts_with("/") { codex = dir }
+    let data = set_or("XDG_DATA_HOME", "$base/.local/share")
+    let codex = set_or("CODEX_HOME", "$base/.codex")
     [
         index.Wanted { provider: .OpenCode, root: "$data/opencode/opencode.db" },
         index.Wanted { provider: .Codex, root: codex, recover },
+        index.Wanted { provider: .ClaudeCode, root: set_or("CLAUDE_CONFIG_DIR", "$base/.claude") },
     ]
 }
 

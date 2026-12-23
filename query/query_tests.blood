@@ -146,6 +146,11 @@ test "matches word stems and orders by rank, then newest" {
             assert ids(search(mut s, demo(false), "GÜNLÜĞÜ")?) == [LAST]
             say(mut s, LAST, "Keep the index local?")?
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED, LAST]
+            change(mut s, "UPDATE messages SET time_ms = 1767348000000 WHERE id = ?", [.Text(LAST)])?
+            assert ids(search(mut s, demo(false), "index local")?) == [LAST, ASKED]
+            change(mut s, "UPDATE messages SET session_id = (SELECT id FROM sessions WHERE native_id = 's1'), ordinal = 99 WHERE id = ?", [.Text(LAST)])?
+            change(mut s, "UPDATE sessions SET workspace = '/demo' WHERE native_id = 's1'", [])?
+            assert ids(search(mut s, demo(false), "index local")?).len() == 2
         }?
     }
 }

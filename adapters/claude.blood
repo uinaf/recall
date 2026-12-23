@@ -1,0 +1,253 @@
+namespace adapters
+
+/// Part of every cursor. Increase it when the same source must produce different records.
+const CLAUDE_READER: str = "claude-1"
+
+/// Larger embedded files are left out of the index. A marker keeps their type and size.
+const MAX_EMBEDDED: u64 = 4096
+
+/// One transcript. A subagent's `id` starts with the session that started it.
+struct Transcript { path: str, id: str, parent: Option<str>, len: u64, modified: i64 }
+
+/// Copies every changed Claude Code session below `home` into the current update of `s`. A session
+/// that Claude Code has cleaned up stays in the index.
+pub fn scan_claude(mut s: store.Store, source_id: str, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+    let top = "${std.sys.Fs.resolve(home)?}/projects"
+    let scan = Scan {}
+    if !std.sys.Fs.exists(top)? { return scan }
+    if std.sys.Fs.lstat(top)?.kind != .Dir { fail .Unreadable }
+    let report = std.fs_ops.walk_dir_report(top)?
+    for path in report.skipped { scan.gap(path, .Unreadable) }
+    let chosen: Map<str, Transcript> = Map.new()
+    for entry in report.entries {
+        if entry.is_dir { continue }
+        let .Some((id, parent)) = transcript_id(entry.path[top.len() + 1..]) else { continue }
+        let stat = std.sys.Fs.lstat(entry.path) catch { std.sys.IoError { .. } => {
+            scan.gap(id, .Unreadable)
+            continue
+        } }
+        if stat.kind != .File {
+            scan.gap(id, .Foreign)
+            continue
+        }
+        if chosen.lookup(id) is .Some(other) && other.len >= stat.len { continue }
+        chosen.insert(id.clone(), Transcript { path: entry.path.clone(), id: id.clone(), parent, len: stat.len, modified: stat.modified.ns })
+    }
+    let ids = chosen.keys()
+    ids.sort()
+    for id in ids { if chosen.lookup(id) is .Some(file) { scan_transcript(mut s, mut scan, source_id, file)? } }
+    scan
+}
+
+/// The session and its parent for a path below `projects`. Claude Code moves a session's file to
+/// another project folder with the worktree, so the folder is not part of the ID.
+fn transcript_id(path: str) -> Option<(str, Option<str>)> {
+    if !path.ends_with(".jsonl") { return .None }
+    let stem = path[..path.len() - 6].clone()
+    let parts = stem.split("/")
+    if parts.len() == 2 {
+        if parts[1].starts_with("agent-") { return .Some((parts[1].clone(), .None)) }
+        return if is_uuid(parts[1]) { .Some((parts[1].clone(), .None)) } else { .None }
+    }
+    if parts.len() < 4 || parts[2] != "subagents" || !is_uuid(parts[1]) || !parts[parts.len() - 1].starts_with("agent-") { return .None }
+    let id = parts[1].clone()
+    for part in parts[3..] { id.push("/$part") }
+    .Some((id, .Some(parts[1].clone())))
+}
+
+fn is_uuid(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() != 36 { return false }
+    for i in 0..36 {
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        let hex = bytes[i] >= 48 && bytes[i] <= 57 || bytes[i] >= 97 && bytes[i] <= 102
+        if if dash { bytes[i] != 45 } else { !hex } { return false }
+    }
+    true
+}
+
+/// The sessions that have a transcript below `home`.
+pub fn claude_sessions(home: str) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    let top = "$home/projects"
+    for entry in std.fs_ops.walk_dir(top) ?? [] {
+        if !entry.is_dir && transcript_id(entry.path[top.len() + 1..]) is .Some((id, _)) { let _ = out.insert(id.clone()) }
+    }
+    out
+}
+
+/// Changes whenever a transcript below `home` appears, grows, goes away or is rewritten.
+pub fn claude_fingerprint(home: str) -> str needs { std.sys.Fs } {
+    let top = "$home/projects"
+    let count: u64 = 0
+    let size: u64 = 0
+    let newest: i64 = 0
+    for entry in std.fs_ops.walk_dir(top) ?? [] {
+        if entry.is_dir || transcript_id(entry.path[top.len() + 1..]) is .None { continue }
+        let stat = std.sys.Fs.lstat(entry.path) catch { std.sys.IoError { .. } => continue }
+        count += 1
+        size += stat.len
+        if stat.modified.ns > newest { newest = stat.modified.ns }
+    }
+    "$count $size $newest"
+}
+
+fn scan_transcript(mut s: store.Store, mut scan: Scan, source_id: str, file: Transcript) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
+    let cursor = "$CLAUDE_READER ${file.len} ${file.modified} ${file.path}\n"
+    let before = s.checkpoint(source_id, file.id)? ?? ""
+    if before.starts_with(cursor) {
+        scan.unchanged += 1
+        return
+    }
+    let .Some(bytes) = read_whole(file.path) else {
+        scan.gap(file.id, .Unreadable)
+        return
+    }
+    let parsed = parse_transcript(bytes, source_id, file) catch {
+        std.json.Bad { .. } => .None,
+        Refusal.BadRecord => .None,
+        Refusal.UnsupportedSchema => .None,
+        Refusal.Unreadable => .None,
+    }
+    let .Some((session, messages)) = parsed else {
+        scan.gap(file.id, .Malformed)
+        return
+    }
+    let held = if before.starts_with("$CLAUDE_READER ") { last_part(before, "\n") } else { "0" }
+    if messages.len() < (std.text.parse_u64(held) ?? 0) {
+        scan.gap(file.id, .Shrunk)
+        return
+    }
+    if messages.is_empty() { return }
+    scan.commit(mut s, session, messages, "$cursor${messages.len()}")?
+}
+
+/// The session in `src`. A last line without its line feed is still being written and is left out.
+fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> Option<(store.Session, Vec<store.Message>)> fails { std.json.Bad, Refusal } {
+    let session = store.Session {
+        source_id: source_id.clone(), native_id: file.id.clone(), workspace: "", parent_native_id: file.parent.clone(),
+        origin: if file.id.contains("agent-") { .Child } else { .Root },
+    }
+    let seen: Set<str> = Set.new()
+    let messages: Vec<store.Message> = []
+    let at: u64 = 0
+    let line: u64 = 0
+    while at < src.len() {
+        let end = std.bytes.find_byte(src, at, src.len(), 10)
+        if end == src.len() { break }
+        let json = std.json.Cursor.new(src[at..end])
+        at = end + 1
+        line += 1
+        let whole = json
+        whole.skip_value()?
+        if !whole.at_end() { fail .BadRecord }
+        let kind = json.str_or("type", "")?
+        if kind != "user" && kind != "assistant" { continue }
+        let key = json.str_or("uuid", "")?
+        if key.is_empty() { fail .BadRecord }
+        if !seen.insert(key.clone()) { continue }
+        let cwd = json.str_or("cwd", "")?
+        if session.workspace.is_empty() { session.workspace = cwd.clone() }
+        if file.id.starts_with("agent-") && session.parent_native_id is .None { session.parent_native_id = json.opt_str("sessionId")? }
+        let .Some((role, origin, body, parts)) = turn(json, kind, session.origin)? else { continue }
+        let place = if cwd == session.workspace { "" } else { "\"cwd\":${std.json.encode(cwd)}," }
+        messages.push(store.Message {
+            native_key: key, ordinal: line - 1, role, origin, body,
+            time_ms: match json.opt_str("timestamp")? { .Some(stamp) => millis(stamp)?, .None => .None },
+            metadata: "{$place\"parts\":[$parts]}", kind: .Native, partial: false,
+        })
+    }
+    .Some((session, messages))
+}
+
+/// The role, author and text of one line, with everything that is not text as JSON.
+fn turn(json: std.json.Cursor, kind: str, session: contract.SessionOrigin) -> Option<(contract.Role, contract.MessageOrigin, str, str)> fails { std.json.Bad, Refusal } {
+    let body = ""
+    let parts = ""
+    let tool = false
+    let content = json.field("message")?.field("content")?
+    if content.kind()? == .Str { body = content.as_str()? } else {
+        while content.next_elem()? is .Some(part) {
+            let name = part.str_or("type", "")?
+            if name == "text" {
+                if !body.is_empty() { body.push("\n") }
+                body.push(part.str_or("text", "")?)
+                continue
+            }
+            let kept = part_json(part, name)?
+            if kept.is_empty() { continue }
+            if name == "tool_use" || name == "tool_result" { tool = true }
+            if !parts.is_empty() { parts.push(",") }
+            parts.push(kept)
+        }
+    }
+    if body.is_empty() && parts.is_empty() { return .None }
+    let nested = session == .Root && json.bool_or("isSidechain", false)?
+    if kind == "assistant" {
+        if nested { return .Some((.Tool, .Synthetic, body, parts)) }
+        if json.bool_or("isApiErrorMessage", false)? { return .Some((.System, .Synthetic, body, parts)) }
+        return .Some((if body.is_empty() { .Tool } else { .Assistant }, .Original, body, parts))
+    }
+    if tool || nested { return .Some((.Tool, .Synthetic, body, parts)) }
+    let typed = without_reminders(body)
+    let origin = author(json, typed)?
+    if origin == .Synthetic { return .Some((.System, .Synthetic, body, parts)) }
+    .Some((.User, if session == .Root { origin } else { .Synthetic }, typed, parts))
+}
+
+/// Text that Claude Code writes in the user's name.
+const INJECTED: [str; 12] = [
+    "<task-notification>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>",
+    "<bash-stdout>", "<bash-stderr>", "<ci-monitor-event>", "<system-update>", "<conversation-checkpoint>",
+    "[Request interrupted", "This session is being continued from a previous conversation",
+]
+
+/// Who wrote the user text `typed`. OpenCode can run a model through Claude Code, and then it keeps
+/// the prompt in its own history. A bare SDK call does not say whether a person typed it.
+fn author(json: std.json.Cursor, typed: str) -> contract.MessageOrigin fails { std.json.Bad } {
+    if json.bool_or("isMeta", false)? || json.bool_or("isCompactSummary", false)? || typed.is_empty() { return .Synthetic }
+    for start in INJECTED { if typed.starts_with(start) { return .Synthetic } }
+    let source = json.str_or("promptSource", "")?
+    if json.opt_field("origin")? is .Some(origin) && origin.kind()? == .Object {
+        return if origin.str_or("kind", "")? == "human" { .Original } else { .Synthetic }
+    }
+    if source == "system" { return .Synthetic }
+    let app = json.str_or("entrypoint", "")?
+    if app == "opencode" || app.starts_with("sdk") { return .Unknown }
+    .Original
+}
+
+/// Apps put reminders in front of what the user typed.
+fn without_reminders(body: str) -> str {
+    let rest = body.trim_start().clone()
+    while rest.starts_with("<system-reminder>") {
+        let cut = std.text.split_once(rest, "</system-reminder>") catch { std.NotFound { .. } => return "" }
+        rest = cut.after.trim_start().clone()
+    }
+    if rest.len() == body.trim_start().len() { body.clone() } else { rest }
+}
+
+/// `part` as JSON, without signatures and large embedded files. Empty when nothing is left.
+fn part_json(part: std.json.Cursor, name: str) -> str fails { std.json.Bad, Refusal } {
+    let raw = part.raw()?
+    match name {
+        "thinking" => {
+            let thought = part.str_or("thinking", "")?
+            if thought.is_empty() { "" } else { "{\"type\":\"thinking\",\"thinking\":${std.json.encode(thought)}}" }
+        }
+        "redacted_thinking" => "",
+        "image" | "document" => if raw.len() <= MAX_EMBEDDED { utf8(raw)? } else { "{\"type\":\"$name\",\"omitted_bytes\":${raw.len()}}" },
+        "tool_result" => {
+            let .Some(content) = part.opt_field("content")? else { return utf8(raw)? }
+            if raw.len() <= MAX_EMBEDDED || content.kind()? != .Array { return utf8(raw)? }
+            let items = ""
+            while content.next_elem()? is .Some(item) {
+                if !items.is_empty() { items.push(",") }
+                items.push(part_json(item, item.str_or("type", "")?)?)
+            }
+            let failed = if part.bool_or("is_error", false)? { "\"is_error\":true," } else { "" }
+            "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(part.str_or("tool_use_id", "")?)},$failed\"content\":[$items]}"
+        }
+        _ => utf8(raw)?,
+    }
+}

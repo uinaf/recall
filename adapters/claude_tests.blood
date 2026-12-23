@@ -1,0 +1,145 @@
+namespace adapters
+
+const FIRST: str = "00000000-0000-4000-8000-00000000000a"
+
+/// One transcript line. `more` holds extra fields, each with its trailing comma.
+fn said(kind: str, key: str, more: str, content: str) -> str {
+    "{\"parentUuid\":null,\"type\":\"$kind\",$more\"uuid\":\"$key\",\"sessionId\":\"$FIRST\",\"cwd\":\"/demo\",\"timestamp\":\"2026-01-02T10:00:01.000Z\",\"message\":{\"role\":\"$kind\",\"content\":$content}}\n"
+}
+
+fn typed(key: str, body: str) -> str { said("user", key, "\"origin\":{\"kind\":\"human\"},\"promptSource\":\"typed\",", quoted(body)) }
+
+fn told(key: str, body: str) -> str { said("assistant", key, "", "[{\"type\":\"text\",\"text\":${quoted(body)}}]") }
+
+fn scan_there(mut s: store.Store, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+    s.update() { mut s =>
+        s.put_source("local-1", "claude_code", "laptop", .Some(home.clone()))?
+        scan_claude(mut s, "local-1", home)?
+    }?
+}
+
+/// Each message as `session/role/origin/body`, in session and position order.
+fn lines_of(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let out: Vec<str> = []
+    for row in s.ask("SELECT native_id || '/' || role || '/' || m.origin || '/' || body FROM messages m JOIN sessions s ON s.id = session_id ORDER BY native_id, ordinal", [])? {
+        if row[0] is .Text(one) { out.push(one.clone()) }
+    }
+    out
+}
+
+fn with_claude(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-claude")?
+    defer { dir.close() ?? () }
+    let home = dir.join("claude")?
+    std.sys.Fs.make_dir_all("$home/projects/-demo/$FIRST/subagents/workflows/wf_1")?
+    let s = store.Store.create(dir.join("index.db")?)?
+    defer s.close()
+    body(mut s, home)?
+}
+
+test "reads sessions and the agents they started" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let main = "$home/projects/-demo/$FIRST.jsonl"
+            put(main, "{\"type\":\"mode\"}\n${typed("a", "Keep it local?")}${told("b", "Yes.")}")?
+            put("$home/projects/-demo/$FIRST/subagents/agent-x.jsonl", typed("a", "Check it"))?
+            put("$home/projects/-demo/$FIRST/subagents/workflows/wf_1/agent-x.jsonl", typed("a", "Check again"))?
+            put("$home/projects/-demo/$FIRST/subagents/workflows/wf_1/journal.jsonl", "{\"type\":\"started\"}\n")?
+            put("$home/projects/-demo/agent-old.jsonl", typed("a", "Look"))?
+            assert scan_there(mut s, home)? == Scan { changed: 4 }
+            assert lines_of(mut s)? == [
+                "$FIRST/user/original/Keep it local?", "$FIRST/assistant/original/Yes.",
+                "$FIRST/agent-x/user/synthetic/Check it", "$FIRST/workflows/wf_1/agent-x/user/synthetic/Check again",
+                "agent-old/user/synthetic/Look",
+            ]
+            for row in s.ask("SELECT count(*) FROM sessions c JOIN sessions p ON p.id = c.parent_id WHERE p.native_id = ?", [.Text(FIRST)])? {
+                assert row[0] == .Int(3)
+            }
+            assert scan_there(mut s, home)? == Scan { unchanged: 4 }
+        }?
+    }
+}
+
+const HUMAN: str = "\"origin\":{\"kind\":\"human\"},\"promptSource\":\"sdk\","
+
+test "keeps text that no person typed out of the user role" {
+    for (more, body, want) in [
+        ("", "Hello", "user/original/Hello"),
+        (HUMAN, "Hello", "user/original/Hello"),
+        ("\"promptSource\":\"typed\",\"entrypoint\":\"cli\",", "Hello", "user/original/Hello"),
+        ("\"promptSource\":\"sdk\",\"entrypoint\":\"sdk-cli\",", "Hello", "user/unknown/Hello"),
+        ("\"promptSource\":\"sdk\",\"entrypoint\":\"opencode\",", "Hello", "user/unknown/Hello"),
+        ("\"promptSource\":\"system\",", "Hello", "system/synthetic/Hello"),
+        ("\"origin\":{\"kind\":\"peer\"},", "Hello", "system/synthetic/Hello"),
+        ("\"isMeta\":true,", "Hello", "system/synthetic/Hello"),
+        ("\"isCompactSummary\":true,", "Hello", "system/synthetic/Hello"),
+        ("\"isSidechain\":true,", "Hello", "tool/synthetic/Hello"),
+        (HUMAN, "<system-reminder>\nBe brief\n</system-reminder>\n\nHello", "user/original/Hello"),
+        (HUMAN, "<system-reminder>Be brief</system-reminder>", "system/synthetic/<system-reminder>Be brief</system-reminder>"),
+        ("", "<command-name>/clear</command-name>", "system/synthetic/<command-name>/clear</command-name>"),
+        ("", "[Request interrupted by user]", "system/synthetic/[Request interrupted by user]"),
+    ] {
+        provide { sqlite.Native, std.sys.Host } {
+            with_claude() { mut s, home =>
+                put("$home/projects/-demo/$FIRST.jsonl", said("user", "a", more, quoted(body)))?
+                assert scan_there(mut s, home)? == Scan { changed: 1 }
+                assert lines_of(mut s)? == ["$FIRST/$want"]
+            }?
+        }
+    }
+}
+
+test "keeps tool calls and marks large images" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let image = "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"${"A".repeat(5000)}\"}}"
+            let all = ""
+            for one in [
+                said("user", "a", "", "[{\"type\":\"text\",\"text\":\"See\"},$image]"),
+                said("assistant", "b", "", "[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"zz\"}]"),
+                said("assistant", "c", "", "[{\"type\":\"thinking\",\"thinking\":\"Hm\",\"signature\":\"zz\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Read\",\"input\":{}}]"),
+                said("user", "d", "", "[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"is_error\":true,\"content\":[{\"type\":\"text\",\"text\":\"ok\"},$image]}]"),
+                said("assistant", "e", "\"isApiErrorMessage\":true,", "[{\"type\":\"text\",\"text\":\"API Error\"}]"),
+                told("e", "Repeated"),
+            ] { all.push(one) }
+            put("$home/projects/-demo/$FIRST.jsonl", all)?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            let found: Vec<str> = []
+            for row in s.ask("SELECT role || ' ' || body || ' ' || metadata FROM messages ORDER BY ordinal", [])? {
+                if row[0] is .Text(one) { found.push(one.clone()) }
+            }
+            let marker = "{\"type\":\"image\",\"omitted_bytes\":${image.len()}}"
+            assert found == [
+                "user See {\"parts\":[$marker]}",
+                "tool  {\"parts\":[{\"type\":\"thinking\",\"thinking\":\"Hm\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Read\",\"input\":{}}]}",
+                "tool  {\"parts\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"is_error\":true,\"content\":[{\"type\":\"text\",\"text\":\"ok\"},$marker]}]}",
+                "system API Error {\"parts\":[]}",
+            ]
+        }?
+    }
+}
+
+test "follows growth and moves, and keeps content through damage and cleanup" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            put(path, "${typed("a", "One")}${told("b", "Two")}{\"type\":\"us")?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            let before = s.ask("SELECT id FROM messages ORDER BY ordinal", [])?
+            put(path, typed("a", "One"))?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Shrunk }] }
+            put(path, "${typed("a", "One")}{broken}\n")?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Malformed }] }
+            std.sys.Fs.remove(path)?
+            assert scan_there(mut s, home)? == Scan {}
+            assert lines_of(mut s)?.len() == 2
+            std.sys.Fs.make_dir_all("$home/projects/-moved")?
+            put("$home/projects/-moved/$FIRST.jsonl", "${typed("a", "One")}${told("b", "Two")}${typed("c", "Three")}")?
+            put(path, typed("a", "One"))?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            let after = s.ask("SELECT id FROM messages ORDER BY ordinal", [])?
+            assert after.len() == 3
+            assert after[..2] == before
+        }?
+    }
+}
