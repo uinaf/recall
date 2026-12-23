@@ -172,11 +172,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest" != "v$VERSION" ]; then
+            echo "$latest is newer, so the tap keeps it"
+            exit 0
+          fi
           gh release download "v$VERSION" --pattern SHA256SUMS --dir release
           packaging/formula.sh "$VERSION" release/SHA256SUMS >homebrew-tap/Formula/recall.rb
           git -C homebrew-tap add Formula/recall.rb
           git -C homebrew-tap diff --cached --quiet || echo changed=true >>"$GITHUB_OUTPUT"
       - name: Test the formula
+        if: steps.formula.outputs.changed == 'true'
         env:
           HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
           HOMEBREW_NO_AUTO_UPDATE: 1
