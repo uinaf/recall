@@ -335,6 +335,26 @@ test "a new reader may find fewer messages in a rollout that grew, not in one th
     }
 }
 
+test "recovery does not replace a longer copy" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let copy: Vec<store.Message> = []
+            for minute in 0u64..3 {
+                copy.push(store.Message {
+                    native_key: "line-$minute", ordinal: minute, role: .User, origin: .Original, body: "Copy", time_ms: .Some(1767348001000 + minute.to_i64() * 60000),
+                    metadata: "{}", kind: .Recovered, partial: true,
+                })
+            }
+            s.update() { mut s =>
+                s.put_source("local-1", "codex", .None)?
+                s.replace_session(store.Session { source_id: "local-1", native_id: LIVE, workspace: "/demo", parent_native_id: .None, origin: .Root }, copy)?
+            }?
+            assert scan_home(mut s, home, Options { recover: true })?.gaps == [Gap { session: LIVE, reason: .Shrunk }]
+            assert only(turns(mut s)?, "1/").len() == 3
+        }?
+    }
+}
+
 test "a rollout without prompts does not replace recovered ones" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>

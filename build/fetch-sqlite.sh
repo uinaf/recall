@@ -15,7 +15,7 @@ fi
 mkdir -p "$vendor"
 tmp=$(mktemp -d "$vendor/.fetch.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL --retry 3 --max-time 120 "$url" -o "$tmp/sqlite.zip"
+curl -fsSL --retry 3 --retry-all-errors --max-time 120 "$url" -o "$tmp/sqlite.zip"
 actual=$(openssl dgst -sha256 -r "$tmp/sqlite.zip" | cut -d' ' -f1)
 if [ "$actual" != "$sha256" ]; then
   echo "checksum mismatch for $url: expected $sha256, got $actual" >&2

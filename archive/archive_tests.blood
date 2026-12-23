@@ -90,6 +90,46 @@ test "keeps the newest two archives and never reuses a number" {
     }
 }
 
+/// Fills a new index with one source and `sizes` messages in each session.
+fn remade(path: str, source: str, sizes: [u64]) -> store.Store needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+    let s = store.Store.create(path)?
+    errdefer s.close()
+    s.update() { mut s =>
+        s.put_source(source, "codex", .None)?
+        for i in 0..sizes.len() {
+            let messages: Vec<store.Message> = []
+            for n in 0..sizes[i] {
+                messages.push(store.Message {
+                    native_key: "$n", ordinal: n, role: .User, origin: .Original, body: "Word", time_ms: .None, metadata: "{}", kind: .Native, partial: false,
+                })
+            }
+            s.replace_session(store.Session { source_id: source.clone(), native_id: "$i", workspace: "/demo", parent_native_id: .None, origin: .Root }, messages)?
+        }
+    }?
+    s
+}
+
+test "an index that was made again removes only archives that it covers" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut _s, dir =>
+            let ends: Vec<(str, Vec<u64>, u64)> = [("codex-1", [2], 3), ("codex-2", [3], 3), ("codex-2", [2, 2], 3), ("codex-2", [3, 2], 2), ("codex-1", [2, 2], 2)]
+            for i in 0..ends.len() {
+                let (source, sizes, left) = ends[i].clone()
+                let place = "$dir-$i"
+                let first = remade("$place-old.db", "codex-1", [3, 2])?
+                defer first.close()
+                let _ = export(mut first, place)?
+                let second = remade("$place-new.db", source, sizes)?
+                defer second.close()
+                for _ in 0..2 { let _ = export(mut second, place)? }
+                let kept: u64 = 0
+                for name in names(place)? { if name.ends_with(".jsonl") { kept += 1 } }
+                assert (i, kept) == (i, left)
+            }
+        }?
+    }
+}
+
 test "never removes the last good archive or a file it did not write" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, dir =>
@@ -215,7 +255,7 @@ test "exports what it has when a source has gaps, but not when none was read" {
                 s.put_scan("codex-1", .None, "", unread)?
             }?
             assert export(mut s, dir)?.gaps == 1
-            s.update() { mut s => s.put_scan("codex-1", .Some(1), "", "[{\"session\":\"x\",\"reason\":\"shrunk\"}]")? }?
+            s.update() { mut s => s.put_scan("codex-1", .Some(1), "", "[{\"session\":\"x\",\"reason\":\"diverged\"},{\"session\":\"y\",\"reason\":\"shrunk\"}]")? }?
             let done = export(mut s, dir)?
             assert done.counts.source == 2
             assert done.gaps == 1

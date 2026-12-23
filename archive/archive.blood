@@ -42,7 +42,8 @@ priv fn add(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, std.
         write(mut s, pending)?
         gaps
     }?
-    let receipt = verify(pending)?
+    let newest = Contents.new()
+    let receipt = scan(pending) { r => newest.add(r) }?
     receipt.gaps = gaps
     let kept = generations(dir)?
     let next = if kept.is_empty() { 1 } else { kept[kept.len() - 1] + 1 }
@@ -50,21 +51,55 @@ priv fn add(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, std.
     if std.sys.Fs.exists(receipt.path)? { fail std.sys.IoError { kind: .Exists, path: receipt.path.clone() } }
     std.sys.Fs.rename(pending, receipt.path)?
     sync_folder(dir)?
-    prune(dir, kept)?
+    prune(dir, kept, newest)?
     receipt
 }
 
-/// Keeps the newest of the `older` archives that is still whole, and removes the whole ones before
-/// it. A damaged file, or one that recall did not write, is never a reason to remove a good one.
-priv fn prune(dir: str, older: [u64]) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// The conversations in an archive. An ID in `names` comes from the source and the agent's own ID.
+/// Making an index again gives its sources new names, but `sizes` still tells its conversations apart.
+priv struct Contents { agents: Map<str, str>, names: Map<str, str>, sizes: Map<str, u64> }
+
+priv fn Contents.new() -> Contents { Contents { agents: Map.new(), names: Map.new(), sizes: Map.new() } }
+
+priv fn Contents.add(mut c: Contents, r: contract.Record) {
+    match r {
+        .Source { id, provider } => c.agents.insert(id.clone(), provider.clone()),
+        .Session { id, source_id, native_id, .. } => c.names.insert(id.clone(), "${c.agents.get_cloned(source_id) ?? ""}/$native_id"),
+        .Message { session_id, .. } => c.sizes.insert(session_id.clone(), (c.sizes.get_cloned(session_id) ?? 0) + 1),
+        _ => {}
+    }
+}
+
+/// Whether `c` has every conversation of `past`. In the same source, fewer messages mean that the
+/// agent deleted some. In another one, they mean that a part was lost.
+priv fn Contents.covers(c: Contents, past: Contents) -> bool {
+    let most: Map<str, u64> = Map.new()
+    for id in c.names.keys() {
+        let name = c.names.get_cloned(id) ?? ""
+        let size = c.sizes.get_cloned(id) ?? 0
+        if size >= (most.get_cloned(name) ?? 0) { most.insert(name, size) }
+    }
+    for id in past.names.keys() {
+        if c.names.contains(id) { continue }
+        let .Some(size) = most.get_cloned(past.names.get_cloned(id) ?? "") else { return false }
+        if size < (past.sizes.get_cloned(id) ?? 0) { return false }
+    }
+    true
+}
+
+/// Keeps the newest of the `older` archives that is still whole, and removes those before it that
+/// `newest` covers. A damaged file, or one that recall did not
+/// write, is never a reason to remove a good one.
+priv fn prune(dir: str, older: [u64], newest: Contents) needs { std.sys.Fs } fails { std.sys.IoError } {
     let found = false
     let i = older.len()
     while i > 0 {
         i -= 1
         let path = name(dir, older[i])
-        let whole: Option<Receipt> = try verify(path)
+        let past = Contents.new()
+        let whole: Option<Receipt> = try scan(path) { r => past.add(r) }
         if whole is .None { continue }
-        if found { std.sys.Fs.remove(path)? }
+        if found && newest.covers(past) { std.sys.Fs.remove(path)? }
         found = true
     }
 }
@@ -79,7 +114,7 @@ priv fn ready(mut s: store.Store) -> u64 needs { sqlite.Native } fails { sqlite.
     let gaps: u64 = 0
     for source in sources {
         if source.root is .None || source.read_ms is .Some(_) { usable = true }
-        gaps += (std.json.decode<Vec<adapters.Gap>>(source.gaps) catch { std.json.Bad { .. } => fail store.Problem.Corrupt }).len()
+        gaps += source.missing() catch { std.json.Bad { .. } => fail store.Problem.Corrupt }
     }
     if !usable { fail .Incomplete }
     gaps

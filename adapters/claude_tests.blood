@@ -161,6 +161,131 @@ test "keeps tool calls and marks large images" {
     }
 }
 
+fn timed(key: str, minute: u64) -> str {
+    typed(key, key).replace("\"uuid\":", "\"timestamp\":\"2026-01-02T10:0$minute:00Z\",\"uuid\":")
+}
+
+test "a restored transcript gives way only to one that has all of it" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            let all = "${typed("a", "One")}${told("b", "Two")}${typed("c", "Three")}"
+            put(path, all)?
+            let _ = scan_there(mut s, home)?
+            s.update() { mut s => s.put_checkpoint("local-1", FIRST, "")? }?
+            let cuts: Vec<(str, Reason)> = [
+                (typed("c", "Three"), .Shrunk), ("${typed("c", "Three")}${told("d", "Four")}${told("e", "Five")}", .Diverged),
+                ("${typed("a", "One")}${told("b", "Two")}", .Shrunk), ("", .Shrunk),
+            ]
+            for (less, reason) in cuts {
+                put(path, less)?
+                assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason }] }
+                assert lines_of(mut s)?.len() == 3
+            }
+            put(path, "$all${told("d", "Four")}")?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            assert lines_of(mut s)?.len() == 4
+        }?
+    }
+}
+
+test "a transcript may shrink between the look at it and the reading" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            put(path, typed("a", "One"))?
+            let stat = std.sys.Fs.lstat(path)?
+            let file = Transcript { path, id: FIRST, parent: .None, len: stat.len + 100, modified: stat.modified.ns }
+            let scan = Scan {}
+            s.update() { mut s =>
+                s.put_source("local-1", "claude_code", .None)?
+                let _ = scan.transcript(mut s, "local-1", CLAUDE_READER, file) { bytes => (try parse_transcript(bytes, "local-1", file)).ok() }?
+            }?
+            assert scan == Scan { changed: 1 }
+        }?
+    }
+}
+
+test "a rewritten transcript does not replace what it no longer has" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            put(path, "${typed("a", "One")}${typed("b", "Two")}")?
+            let _ = scan_there(mut s, home)?
+            put(path, "${typed("c", "One")}${typed("d", "Two")}")?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Diverged }] }
+            put(path, "${typed("a", "One")}${typed("b", "Changed")}${typed("c", "Three")}")?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+        }?
+    }
+}
+
+test "another copy gives way only to a transcript of the same time" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            let copy: Vec<store.Message> = []
+            for minute in 0u64..5 {
+                copy.push(store.Message {
+                    native_key: "line-$minute", ordinal: minute, role: .User, origin: .Original, body: "Short", time_ms: .Some(1767348000400 + minute.to_i64() * 60000),
+                    metadata: "{}", kind: .Recovered, partial: true,
+                })
+            }
+            let session = store.Session { source_id: "local-1", native_id: FIRST, workspace: "/demo", parent_native_id: .None, origin: .Root }
+            s.update() { mut s =>
+                s.put_source("local-1", "claude_code", .None)?
+                s.replace_session(session, copy)?
+            }?
+            for less in [timed("a", 4), "${timed("a", 0)}${timed("b", 3)}", "${timed("a", 0)}${timed("b", 4)}".replace("\"type\":\"user\"", "\"type\":\"assistant\"")] {
+                put(path, less)?
+                assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Shrunk }] }
+            }
+            put(path, "${timed("a", 3)}${timed("b", 6)}")?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Diverged }] }
+            put(path, "${timed("a", 0)}${timed("b", 2)}${timed("c", 4)}")?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            assert lines_of(mut s)?.len() == 3
+        }?
+    }
+}
+
+test "a subagent's transcript replaces a copy that called its task a prompt" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, _home =>
+            s.update() { mut s => s.put_source("local-1", "claude_code", .None)? }?
+            let session = store.Session { source_id: "local-1", native_id: "agent-1", workspace: "/demo", parent_native_id: .None, origin: .Child }
+            let one = store.Message { native_key: "a", ordinal: 0, role: .User, origin: .Synthetic, body: "Task", time_ms: .Some(1000), metadata: "{}", kind: .Recovered, partial: true }
+            s.update() { mut s => s.replace_session(session, [one.clone()])? }?
+            let held = s.held("local-1", "agent-1")?
+            let live = store.Message { native_key: "b", role: .System, kind: .Native, partial: false, ..one.clone() }
+            let now = [live]
+            assert covers(session, now, held)
+            assert !covers(store.Session { origin: .Root, ..session.clone() }, now, held)
+        }?
+    }
+}
+
+test "a damaged line leaves the rest of a new conversation readable" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            let damaged = Scan { changed: 1, gaps: [Gap { session: FIRST, reason: .Malformed }] }
+            put(path, "${typed("a", "One")}{broken}\n${told("c", "Three")}")?
+            for _ in 0..2 { assert scan_there(mut s, home)? == damaged }
+            assert s.ask("SELECT ordinal, partial FROM messages ORDER BY ordinal", [])? == [[.Int(0), .Int(1)], [.Int(2), .Int(1)]]
+            put(path, "${typed("a", "One")}{broken}\n")?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Malformed }] }
+            assert lines_of(mut s)?.len() == 2
+            let whole = "${typed("a", "One")}${told("b", "Two")}${told("c", "Three")}"
+            put(path, whole)?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            put(path, whole.replace(told("b", "Two"), "{broken}\n"))?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Malformed }] }
+            assert s.ask("SELECT sum(partial), count(*) FROM messages", [])? == [[.Int(0), .Int(3)]]
+        }?
+    }
+}
+
 test "follows growth and moves, and keeps content through damage and cleanup" {
     provide { sqlite.Native, std.sys.Host } {
         with_claude() { mut s, home =>
