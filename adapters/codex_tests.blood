@@ -365,6 +365,22 @@ test "an answer stays when another one took its line, and follows a line that mo
     }
 }
 
+test "a tool call stays when an answer took its line" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let path = rollout(home, LIVE)
+            let head = "${meta(LIVE, "")}${sent_as(1, "user", "Go")}"
+            let tool = "{\"ordinal\":2,\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"exec\"}}\n"
+            put(path, "$head$tool")?
+            let _ = scan_home(mut s, home, Options {})?
+            assert bodies_of(mut s)? == ["Go", ""]
+            put(path, "$head${sent_as(2, "assistant", "One.")}${sent_as(3, "assistant", "Two.")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { gaps: [Gap { session: LIVE, reason: .Diverged }] }
+            assert bodies_of(mut s)? == ["Go", ""]
+        }?
+    }
+}
+
 test "recovery does not replace a longer copy" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>

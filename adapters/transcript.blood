@@ -89,7 +89,7 @@ priv fn join(messages: [store.Message], old: [store.Message]) -> Join {
     let taken: Set<u64> = Set.new()
     for one in old {
         let twin = places.get_cloned(one.native_key)
-        if twin is .Some(i) && positional(one.native_key) && !messages[i].body.starts_with(one.body) { twin = .None }
+        if twin is .Some(i) && positional(one.native_key) && (messages[i].role != one.role || !messages[i].body.starts_with(one.body)) { twin = .None }
         if twin is .Some(i) { let _ = taken.insert(i) }
         twins.push(twin)
     }
