@@ -32,7 +32,7 @@ The macOS binary is signed and notarized. To check that this repository built
 an archive, on any system:
 
 ```sh
-gh attestation verify recall-*.tar.gz --repo uinaf/recall
+gh attestation verify recall-VERSION-linux-x64.tar.gz --repo uinaf/recall
 ```
 
 ## Use
