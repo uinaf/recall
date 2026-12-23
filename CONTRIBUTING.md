@@ -9,6 +9,7 @@ Install [mise](https://mise.jdx.dev) and a C toolchain that meets [Blood's platf
 ```sh
 mise trust && mise install
 mise run verify
+mise run build
 dist/recall --version
 ```
 

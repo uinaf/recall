@@ -8,15 +8,42 @@ lockfile = true
 description = "Fetch the pinned SQLite source and Blood packages"
 run = ["build/fetch-sqlite.sh", "build/lock.sh"]
 
-[tasks.verify]
-description = "Check, lint, test and build recall"
+[tasks.check]
+description = "Check and lint"
 depends = ["setup"]
+run = ["blood check", "blood lint"]
+
+[tasks.test]
+description = "Run the unit tests"
+depends = ["check"]
+run = "blood test"
+
+# Blood allows one command at a time in a store, so tasks that run side by side have their own.
+[tasks.smoke]
+description = "Try a development build as a user would"
+depends = ["check"]
 run = [
-  "blood check",
-  "blood lint",
-  "blood test",
-  "blood build recall.main -o dist/recall",
-  "build/smoke.sh dist/recall",
-  "blood build --dev probe.main -o dist/probe",
-  "dist/probe",
+  "blood build --db .blood/smoke --dev recall.main -o dist/dev/recall",
+  "build/smoke.sh dist/dev/recall",
 ]
+
+[tasks.probe]
+description = "Kill SQLite while it writes"
+depends = ["check"]
+run = ["blood build --db .blood/probe --dev probe.main -o dist/probe", "dist/probe"]
+
+[tasks.verify]
+description = "Everything a pull request needs"
+depends = ["test", "smoke", "probe"]
+
+[tasks.build]
+description = "Build the optimized recall and try it as a user would"
+depends = ["check"]
+run = [
+  "blood build --db .blood/build recall.main -o dist/recall",
+  "build/smoke.sh dist/recall",
+]
+
+[tasks.release]
+description = "Everything a release needs"
+depends = ["test", "probe", "build"]

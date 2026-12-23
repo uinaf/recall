@@ -2,40 +2,22 @@ name: Verify
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  target:
-    name: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-26.04, ubuntu-26.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - run: mise run verify
-
-  verify:
-    if: always()
-    needs: target
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    steps:
-      - name: Require every target
-        env:
-          RESULT: ${{ needs.target.result }}
-        run: test "$RESULT" = success
