@@ -191,6 +191,8 @@ test "encodes the shared replies" {
         assert std.json.encode(ReadReply { id: id.clone(), withheld: .Some(true) }) == fixture("read-withheld.json")?.trim()
         assert std.json.encode(ErrorReply { error: Problem { code: .IncompleteIndex, next: .Some("recall doctor") } }) == fixture("error-incomplete-index.json")?.trim()
         assert std.json.encode(ErrorReply { error: Problem { code: .Unavailable } }) == fixture("error-unavailable.json")?.trim()
+        assert std.json.encode(ErrorReply { error: Problem { code: .InvalidInput, reason: .Some(.TooManyKeywords) } }) == fixture("error-too-many-keywords.json")?.trim()
+        assert std.json.encode(ErrorReply { error: Problem { code: .Damaged, next: .Some("recall index"), move_away: .Some("/home/demo/.local/share/recall") } }) == fixture("error-damaged.json")?.trim()
     }
 }
 
@@ -200,4 +202,8 @@ test "maps every error to its exit status" {
     assert Code.NoReply.exit() == 3
     assert Code.IncompleteIndex.exit() == 4
     assert Code.Internal.exit() == 1
+    assert Code.InvalidArchive.exit() == 5
+    assert Code.Conflict.exit() == 6
+    assert Code.Busy.exit() == 7
+    assert Code.Damaged.exit() == 8
 }

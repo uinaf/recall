@@ -1,0 +1,96 @@
+namespace recall
+
+fn in_folder(body: |str| -> () fails E) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-cli")?
+    defer { dir.close() ?? () }
+    body(dir.path())?
+}
+
+test "waits ten minutes for another run, says so once and gives up" {
+    provide { std.sys.Host } {
+        in_folder() { dir =>
+            let other = claim(dir)?
+            defer std.sys.Fs.close_quiet(move other)
+            provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                let refused = try { std.sys.Fs.close_quiet(claim(dir)?) }
+                assert (refused is .Err(e) && e.kind == .WouldBlock)
+                let waited = std.sys.Clock.Test.reading() / 1000000000
+                assert waited >= 600 && waited <= 601
+                assert std.sys.Stdio.Capture.stderr_text()?.lines().len() == 1
+            }
+        }?
+    }
+}
+
+test "a finished run frees its turn" {
+    provide { std.sys.Host } {
+        in_folder() { dir =>
+            for _ in 0..2 {
+                provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                    std.sys.Fs.close_quiet(claim(dir)?)
+                    assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+                }
+            }
+        }?
+    }
+}
+
+test "only the first word or an option asks for help" {
+    for line in ["help", "help search", "-h", "search --help", "read m1 -h"] { assert asks_for_help(line.split(" ")) }
+    for line in ["search", "verify help"] { assert !asks_for_help(line.split(" ")) }
+    assert !asks_for_help([])
+}
+
+/// The error of `args` for a user whose home folder is `home`, once any waiting is over.
+fn failure_of(home: str, args: [str]) -> Option<Failed> needs { sqlite.Native, std.sys.Fs, std.sys.Random } {
+    provide { std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", home)
+        std.sys.Env.Test.set("RECALL_HOME", "$home/index")
+        match try { answer(args)? } { .Ok(_) => .None, .Err(e) => .Some(e) }
+    }
+}
+
+test "reports a run that never ends as busy" {
+    provide { std.sys.Host, sqlite.Native } {
+        in_folder() { home =>
+            std.sys.Fs.make_dir_all("$home/index")?
+            let other = claim_quietly("$home/index")?
+            defer std.sys.Fs.close_quiet(move other)
+            for line in ["index", "restore fixtures/common/archive-v1.jsonl --to $home/index"] {
+                assert failure_of(home, line.split(" ")) == .Some(Failed { code: .Busy })
+            }
+        }?
+    }
+}
+
+fn claim_quietly(dir: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { std.sys.IoError } {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } { claim(dir)? }
+}
+
+test "doctor says how to recover from every kind of damage" {
+    provide { std.sys.Host, sqlite.Native } {
+        for damage in [
+            "DELETE FROM state", "UPDATE scans SET gaps = '?'",
+            "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage = 9999 WHERE name = 'scans'",
+            "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage = (SELECT rootpage FROM sqlite_schema WHERE name = 'messages') WHERE name = 'scans'",
+        ] {
+            in_folder() { home =>
+                let dir = "$home/index"
+                std.sys.Fs.make_dir_all("$home/.codex/sessions")?
+                assert failure_of(home, ["index"]) == .None
+                let db = sqlite.Db.open("$dir/index.db", .ReadWrite)?
+                let done = try db.exec(damage)
+                db.close()
+                assert done is .Ok(_)
+                provide { std.sys.Env.Test } {
+                    std.sys.Env.Test.set("HOME", home)
+                    std.sys.Env.Test.set("RECALL_HOME", dir)
+                    let reply = std.json.decode<contract.DoctorReply>(doctor()?)?
+                    assert reply.index == .Damaged
+                    assert reply.next == .Some("recall index")
+                    assert reply.move_away == .Some(dir)
+                }
+            }?
+        }
+    }
+}

@@ -48,11 +48,46 @@ pub struct ReadReply {
 @std.Json(rename_all: "snake_case")
 pub enum Code { Internal, InvalidInput, Unavailable, NoReply, IncompleteIndex, InvalidArchive, Conflict, Busy, Damaged }
 
+/// What is wrong with the input of a command.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Fault {
+    /// No command, or one that does not exist.
+    UnknownCommand,
+    /// An argument is missing, unknown or in the wrong place.
+    BadArguments,
+    /// The workspace is not an absolute path to a folder below `/`, or it has a `.` or `..` part.
+    BadWorkspace,
+    /// `RECALL_HOME` is not an absolute path.
+    BadHome,
+    NoKeywords,
+    TooManyKeywords,
+    InputTooLong,
+    /// Standard input is not UTF-8.
+    NotText,
+    /// A file or folder does not exist, or its path cannot be followed.
+    NotFound,
+    /// The destination of a restore already holds history.
+    InUse,
+}
+
+/// Whether the command itself is wrong, so that the usage helps.
+pub fn Fault.in_command(fault: Fault) -> bool {
+    match fault {
+        .UnknownCommand | .BadArguments => true,
+        .BadWorkspace | .BadHome | .NoKeywords | .TooManyKeywords | .InputTooLong | .NotText | .NotFound | .InUse => false,
+    }
+}
+
+/// `reason` is present for [[Code.InvalidInput]]. `move_away` is the folder of a damaged index. It has
+/// to go somewhere else before `next` or a restore can work.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Problem {
     pub code: Code
+    @std.Json(omit_empty) pub reason: Option<Fault> = .None
     @std.Json(omit_empty) pub next: Option<str> = .None
+    @std.Json(omit_empty) pub move_away: Option<str> = .None
 }
 
 @derive(std.Eq, std.Show, std.Json)
@@ -66,7 +101,7 @@ pub enum IndexState {
     Missing,
     /// The file at the index path belongs to something else or a newer recall, or cannot be opened.
     Unusable,
-    /// The index is broken. Move it away, then index again or restore an archive.
+    /// The index is broken. Move its folder away, then index again or restore an archive.
     Damaged,
     /// No source has been read.
     Incomplete,
@@ -110,6 +145,8 @@ pub struct DoctorReply {
     pub uncovered: Vec<Uncovered>
     /// Absent when running it again cannot help.
     @std.Json(omit_empty) pub next: Option<str> = .None
+    /// The folder of a damaged index, as in [[Problem]].
+    @std.Json(omit_empty) pub move_away: Option<str> = .None
 }
 
 /// What export, verify and restore report about an archive. `gaps` counts what the index could not
