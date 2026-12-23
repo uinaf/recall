@@ -75,3 +75,9 @@ Use synthetic examples in issues. Keep real transcripts, private paths and crede
 ## License
 
 [MIT](LICENSE)
+
+## Release
+
+Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org), and the squashed title decides the next version. A `feat` raises the minor version, and a `fix` or `perf` raises the patch version. Other types publish nothing. A breaking change also raises the minor version until 1.0.
+
+Each release is built, installed and tested offline on every platform before [semantic-release](.releaserc.json) publishes it. The version in the source stays `0.0.0`, because CI sets it.
