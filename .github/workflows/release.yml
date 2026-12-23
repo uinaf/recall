@@ -128,7 +128,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.plan.outputs.version }}
         run: |
-          if [ -z "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+          tag=$(git ls-remote origin "refs/tags/$TAG")
+          if [ -z "$tag" ]; then
             echo "main moved on, so a newer run releases this commit"
             exit 0
           fi
