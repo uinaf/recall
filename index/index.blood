@@ -32,12 +32,10 @@ priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) 
 /// `path` without links, or as it is written while it cannot be reached.
 priv fn settled(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
 
-/// Whether every one of `places` that exists has a source. An index that was only restored stands
-/// for the machine it came from, so nothing is missing from it.
+/// Whether every one of `places` that exists has a source.
 priv fn covers(sources: [store.Source], places: [Wanted]) -> bool needs { std.sys.Fs } {
     let roots: Set<str> = Set.new()
     for source in sources { if source.root is .Some(root) { let _ = roots.insert(root.clone()) } }
-    if roots.is_empty() { return true }
     for w in present(places) { if !roots.contains(settled(w.root)) { return false } }
     true
 }
@@ -109,14 +107,14 @@ priv fn forget(mut s: store.Store, wanted: [Wanted]) needs { sqlite.Native, std.
         if !still { gone.push(known.id.clone()) }
     }
     if gone.is_empty() { return }
-    s.update() { mut s => for id in gone { s.drop_unread(id)? } }?
+    s.update() { mut s => for id in gone { s.drop_empty(id)? } }?
 }
 
 /// The source that already owns `root`. A source that was restored or whose root is gone continues at `root` when
 /// `root` holds one of its sessions, because then the history moved.
 priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.os.Errno } {
     let orphans: Vec<str> = []
-    let unread: Option<str> = .None
+    let empty: Option<str> = .None
     for known in s.sources()? {
         if known.provider != provider.name() { continue }
         let .Some(old) = known.root else {
@@ -124,8 +122,8 @@ priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str 
             continue
         }
         if old == root {
-            if known.read_ms is .Some(_) { return known.id.clone() }
-            unread = .Some(known.id.clone())
+            if known.read_ms is .Some(_) && !s.session_ids(known.id)?.is_empty() { return known.id.clone() }
+            empty = .Some(known.id.clone())
             continue
         }
         if !there(old) { orphans.push(known.id.clone()) }
@@ -135,12 +133,12 @@ priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str 
         for id in orphans {
             for session in s.session_ids(id)? {
                 if !here.contains(session) { continue }
-                if unread is .Some(empty) { s.drop_unread(empty)? }
+                if empty is .Some(spare) { s.drop_empty(spare)? }
                 return id.clone()
             }
         }
     }
-    if unread is .Some(id) { return id.clone() }
+    if empty is .Some(id) { return id.clone() }
     let id = "${provider.name()}-"
     std.enc.push_hex_in(mut id, std.sys.Random.bytes(8)?, 8, .Lower)
     id
@@ -164,9 +162,10 @@ pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqli
             continue
         }
         usable = true
-        if source.gaps == "[]" && !moved_on(source, root) { continue }
+        let whole = source.complete()
+        if whole && !moved_on(source, root) { continue }
         stale = true
-        let since: Option<i64> = if source.gaps == "[]" { .Some(read) } else { source.complete_ms }
+        let since: Option<i64> = if whole { .Some(read) } else { source.complete_ms }
         if since is .Some(ms) { if ms < oldest { oldest = ms } } else { timed = false }
     }
     if !usable { return .Incomplete }

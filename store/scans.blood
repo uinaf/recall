@@ -12,14 +12,25 @@ pub struct Source {
     pub complete_ms: Option<i64>
     /// What the source looked like when the last scan began.
     pub fingerprint: str
-    /// A JSON list of what the last scan could not bring up to date.
+    /// A JSON list of the sessions that differ from the source since the last scan.
     pub gaps: str
 }
 
-/// Whether the last scan covered the whole source. A restored source is always complete.
+/// Whether the index lacks nothing that the last scan saw. A restored source is always complete.
 pub fn Source.complete(s: Source) -> bool {
-    s.gaps == "[]" && (s.root is .None || s.complete_ms is .Some(_))
+    settled(s.gaps) && (s.root is .None || s.complete_ms is .Some(_))
 }
+
+/// The number of `gaps` that hide something. In a shrunk session the index holds more than the source.
+pub fn Source.missing(s: Source) -> u64 fails { std.json.Bad } { hiding(s.gaps)? }
+
+priv fn hiding(gaps: str) -> u64 fails { std.json.Bad } {
+    let n: u64 = 0
+    for gap in std.json.decode<Vec<contract.SourceGap>>(gaps)? { if gap.reason != "shrunk" { n += 1 } }
+    n
+}
+
+priv fn settled(gaps: str) -> bool { (hiding(gaps) ?? 1) == 0 }
 
 /// Every source, ordered by ID.
 pub fn Store.sources(mut s: Store) -> Vec<Source> needs { sqlite.Native } fails { sqlite.Error, Problem } {
@@ -39,7 +50,7 @@ FROM sources LEFT JOIN scans ON source_id = id ORDER BY id
 /// Records a finished scan. `read_ms` is `None` when the source could not be read at all. Times
 /// that this scan did not reach keep their earlier value.
 pub fn Store.put_scan(mut s: Store, source_id: str, read_ms: Option<i64>, fingerprint: str, gaps: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
-    let complete: Option<i64> = if gaps == "[]" { read_ms } else { .None }
+    let complete: Option<i64> = if settled(gaps) { read_ms } else { .None }
     write(mut s.db, """
 INSERT INTO scans(source_id, read_ms, complete_ms, fingerprint, gaps) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(source_id) DO UPDATE SET read_ms = coalesce(excluded.read_ms, read_ms),
@@ -48,12 +59,11 @@ ON CONFLICT(source_id) DO UPDATE SET read_ms = coalesce(excluded.read_ms, read_m
 """, [.Text(source_id.clone()), moment(read_ms), moment(complete), .Text(fingerprint.clone()), .Text(gaps.clone())])?
 }
 
-/// Forgets a source that was never read. One that was read holds history, so it stays.
-pub fn Store.drop_unread(mut s: Store, source_id: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+/// Forgets a source without any session. One that holds history stays.
+pub fn Store.drop_empty(mut s: Store, source_id: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     let id: sqlite.Value = .Text(source_id.clone())
     if s.db.query("""
 SELECT 1 FROM sources WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE source_id = ?1)
-  AND NOT EXISTS (SELECT 1 FROM scans WHERE source_id = ?1 AND read_ms IS NOT NULL)
 """, [id.clone()])?.is_empty() { return }
     write(mut s.db, "DELETE FROM scans WHERE source_id = ?", [id.clone()])?
     write(mut s.db, "DELETE FROM sources WHERE id = ?", [id])?
