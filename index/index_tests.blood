@@ -165,6 +165,18 @@ test "reads one snapshot while OpenCode is writing" {
     }
 }
 
+test "reading a database is not a change to it" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, _ =>
+            change(opencode, "PRAGMA journal_mode = wal")?
+            let _ = run(mut s, [Wanted { provider: .OpenCode, root: opencode.clone() }])?
+            assert freshness(mut s, [])? == .Current
+            change(opencode, "CREATE TABLE more(x)")?
+            assert freshness(mut s, [])? is .Stale(_)
+        }?
+    }
+}
+
 test "history keeps its identity when its folder moves, and a second home gets its own" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, _opencode, codex =>
