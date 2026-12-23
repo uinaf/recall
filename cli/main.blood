@@ -17,7 +17,8 @@ DIR is an absolute path. Search reads 1 to 12 keywords from standard input.
 threads whose transcript is gone, from the Codex history database.
 
 Lookups never write. Export adds a checked archive to DIR and keeps the newest two. Restore fills
-a new index in DIR, which RECALL_HOME then selects. Replies are JSON on standard output.
+a new index in DIR, which RECALL_HOME then selects. It also reads what `cass archive export` wrote.
+Replies are JSON on standard output.
 """
 
 /// A failed command, as the reply that reports it.

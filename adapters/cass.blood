@@ -1,0 +1,319 @@
+namespace adapters
+
+priv const CASS_FORMAT: str = "cass.logical_archive"
+priv const MAX_CASS_LINE: u64 = 268435456
+
+/// Whether `path` starts like an archive that cass exported.
+pub fn is_cass(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let start = std.bytes.Bytes.with_capacity(256)
+    let _ = std.sys.Fs.read_at(fd, 0, 256, mut start)?
+    std.text.from_utf8_lossy(start).starts_with("{\"type\":\"header\",\"header\":{\"format\":\"$CASS_FORMAT\"")
+}
+
+/// What a cass export brought in, and the digest that cass gave it.
+@derive(std.Eq, std.Show)
+pub struct CassCopy { pub counts: contract.Counts, pub sha256: str }
+
+priv struct CassTalk { id: i64, provider: str, native_id: str, parent: Option<str>, workspace: i64, origin: contract.SessionOrigin }
+
+/// One row of the export. A blob holds MessagePack and arrives as JSON text.
+priv struct CassRow { line: u64, table: str, names: Vec<str>, cells: Vec<sqlite.Value> }
+
+priv fn CassRow.at(row: CassRow, name: str) -> sqlite.Value fails { contract.ArchiveError } {
+    for i in 0..row.names.len() { if row.names[i] == name && i < row.cells.len() { return row.cells[i].clone() } }
+    fail contract.ArchiveError { line: row.line, reason: .Malformed }
+}
+
+priv fn CassRow.text(row: CassRow, name: str) -> str fails { contract.ArchiveError } {
+    match row.at(name)? { .Text(s) => s.clone(), _ => "" }
+}
+
+priv fn CassRow.int(row: CassRow, name: str) -> i64 fails { contract.ArchiveError } {
+    match row.at(name)? { .Int(n) => n, _ => 0 }
+}
+
+/// Copies a complete cass export into the current update of `s`, one source for each agent. Session
+/// IDs match the ones that live history gets, so a later index run replaces the shared sessions.
+///
+/// Cass flattened and redacted messages, so each one is marked recovered and partial.
+pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError } {
+    let _ = s.ask("CREATE TEMP TABLE cass(talk INTEGER, place INTEGER, role TEXT, time INTEGER, body TEXT, extra TEXT)", [])?
+    let agents: Map<i64, str> = Map.new()
+    let folders: Map<i64, str> = Map.new()
+    let talks: Vec<CassTalk> = []
+    let (archive, sha256) = each_cass_row(path) { row =>
+        match row.table {
+            "agents" => agents.insert(row.int("id")?, row.text("slug")?),
+            "workspaces" => folders.insert(row.int("id")?, row.text("path")?),
+            "conversations" => {
+                let provider = agents.lookup(row.int("agent_id")?) ?? "unknown"
+                let extra = if row.text("metadata_json")?.is_empty() { row.text("metadata_bin")? } else { row.text("metadata_json")? }
+                let (native_id, parent) = cass_session(provider, row.text("external_id")?)
+                if native_id.is_empty() { native_id = "cass-${row.int("id")?}" }
+                let spawned = parent is .Some(_) || native_id.starts_with("agent-") || flag(extra, "is_subagent") || flag(extra, "sidechain")
+                talks.push(CassTalk {
+                    id: row.int("id")?, provider: if row.text("source_id")? == "local" { provider } else { "$provider@${row.text("source_id")?}" },
+                    native_id, parent, workspace: row.int("workspace_id")?, origin: if spawned { .Child } else { .Root },
+                })
+            }
+            "messages" => {
+                let extra = if row.text("extra_json")?.is_empty() { row.at("extra_bin")? } else { row.at("extra_json")? }
+                let _ = s.ask("INSERT INTO temp.cass VALUES (?, ?, ?, ?, ?, ?)", [
+                    .Int(row.int("conversation_id")?), .Int(row.int("idx")?), .Text(row.text("role")?), row.at("created_at")?,
+                    .Text(row.text("content")?), extra,
+                ])?
+            }
+            _ => {}
+        }
+    }?
+    let _ = s.ask("CREATE INDEX temp.cass_order ON cass(talk, place)", [])?
+    let sizes: Map<i64, i64> = Map.new()
+    for row in s.ask("SELECT talk, count(*) FROM temp.cass GROUP BY talk", [])? {
+        if row[0] is .Int(talk) && row[1] is .Int(n) { sizes.insert(talk, n) }
+    }
+    let largest: Map<str, i64> = Map.new()
+    for t in talks {
+        let key = "${t.provider}/${t.native_id}"
+        if largest.lookup(key) is .Some(other) && (sizes.lookup(other) ?? 0) >= (sizes.lookup(t.id) ?? 0) { continue }
+        largest.insert(key, t.id)
+    }
+    let counts = contract.Counts { source: 0, session: 0, message: 0, provenance: 0 }
+    let sources: Set<str> = Set.new()
+    for t in talks {
+        if (largest.lookup("${t.provider}/${t.native_id}") ?? t.id) != t.id { continue }
+        let source_id = "${t.provider}-cass-$archive"
+        if sources.insert(source_id.clone()) {
+            s.put_source(source_id, t.provider.split("@")[0], source_id, .None)?
+            counts.source += 1
+        }
+        let messages = cass_messages(mut s, t)?
+        s.replace_session(store.Session {
+            source_id, native_id: t.native_id.clone(), workspace: folders.lookup(t.workspace) ?? "", parent_native_id: t.parent.clone(), origin: t.origin,
+        }, messages)?
+        counts.session += 1
+        counts.message += messages.len()
+        counts.provenance += messages.len()
+    }
+    let _ = s.ask("DROP TABLE temp.cass", [])?
+    CassCopy { counts, sha256 }
+}
+
+priv fn flag(json: str, name: str) -> bool { json.contains("\"$name\":true") }
+
+/// The native ID that a live scan gives the session that cass knows as `external`.
+priv fn cass_session(provider: str, external: str) -> (str, Option<str>) {
+    if provider == "claude_code" {
+        if transcript_id(external) is .Some(found) { return found }
+        return (last_part(external.strip_suffix(".jsonl") ?? external, "/"), .None)
+    }
+    if provider == "codex" { return (rollout_id("${last_part(external, "/")}.jsonl") ?? external.clone(), .None) }
+    (external.clone(), .None)
+}
+
+priv fn cass_messages(mut s: store.Store, talk: CassTalk) -> Vec<store.Message> needs { sqlite.Native } fails { sqlite.Error } {
+    let out: Vec<store.Message> = []
+    for row in s.ask("SELECT place, role, time, body, extra FROM temp.cass WHERE talk = ? ORDER BY place", [.Int(talk.id)])? {
+        let place = match row[0] { .Int(n) => n.to_u64(), _ => 0 }
+        let name = match row[1] { .Text(one) => one.clone(), _ => "" }
+        let said = match row[3] { .Text(one) => one.clone(), _ => "" }
+        let extra = match row[4] { .Text(one) => one.clone(), _ => "{}" }
+        let (role, origin, body): (contract.Role, contract.MessageOrigin, str) = match name {
+            "user" => if talk.origin == .Child { (.User, .Synthetic, said.clone()) } else { cass_prompt(extra, said) },
+            "agent" | "assistant" => if said.is_empty() || said.starts_with("[Tool") { (.Tool, .Original, "") } else { (.Assistant, .Original, said.clone()) },
+            "tool" => (.Tool, .Original, ""),
+            _ => (.System, .Synthetic, said.clone()),
+        }
+        let kept = if role == .Tool { "\"content\":${std.json.encode(said)}," } else { "" }
+        out.push(store.Message {
+            native_key: "cass-$place", ordinal: place, role, origin, body,
+            time_ms: match row[2] { .Int(ms) => .Some(ms), _ => .None },
+            metadata: "{\"cass\":{\"role\":${std.json.encode(name)},$kept\"extra\":$extra}}", kind: .Recovered, partial: true,
+        })
+    }
+    out
+}
+
+/// Text that agents and harnesses write in the user's name, beyond what [[INJECTED]] lists.
+priv const CASS_INJECTED: [str; 6] = ["# AGENTS", "[Image", "[Workflow harness", "[SYSTEM NOTIFICATION", "[structured", "<"]
+
+/// The role, author and text of a prompt in a root session. Cass keeps Claude Code's own record of
+/// who typed a prompt, and for other agents only the text can tell.
+priv fn cass_prompt(extra: str, said: str) -> (contract.Role, contract.MessageOrigin, str) {
+    let json = std.json.Cursor.new(std.bytes.of_str(extra))
+    let typed = without_reminders(said)
+    let origin = author(json, typed) ?? .Unknown
+    let recorded = (json.opt_field("origin") ?? .None) is .Some(_) || (json.opt_field("promptSource") ?? .None) is .Some(_)
+    if !recorded { for start in CASS_INJECTED { if typed.starts_with(start) && !typed.starts_with("<USER_REQUEST>") { origin = .Synthetic } } }
+    if origin == .Synthetic { (.System, origin, said.clone()) } else { (.User, origin, typed) }
+}
+
+/// Passes every row to `visit` after checking the layout, then checks the counts and the digest.
+/// Returns the archive's name and digest.
+priv fn each_cass_row(path: str, visit: |CassRow| -> () fails E) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, contract.ArchiveError, E } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let input = std.io.FdLineReader.new(move fd, path, std.io.Options { max_line_bytes: MAX_CASS_LINE, buffer_bytes: 1048576 })
+    defer input.close_quiet()
+    let reader = CassReader { line: 0, archive: "", sha256: "", table: "", names: [], rows: 0, done: false, split: false, long: std.bytes.Bytes.new(), hash: std.crypto.Sha256.new() }
+    loop {
+        let next = input.next_line_bytes() catch { std.io.TooLong { .. } => fail reader.bad(.Malformed), _ => ? }
+        let .Some(bytes) = next else { break }
+        reader.line += 1
+        let row = reader.read(bytes) catch {
+            std.json.Bad { .. } | std.Malformed { .. } | msgpack.Error { .. } => fail reader.bad(.Malformed),
+            _ => ?,
+        }
+        if row is .Some(found) { visit(found)? }
+    }
+    if !reader.done { fail reader.bad(.Truncated) }
+    (reader.archive.clone(), reader.sha256.clone())
+}
+
+priv struct CassReader {
+    line: u64
+    archive: str
+    sha256: str
+    table: str
+    names: Vec<str>
+    rows: u64
+    done: bool
+    /// Whether a row that cass split over several lines is open, and its bytes so far.
+    split: bool
+    long: std.bytes.Bytes
+    hash: std.crypto.Sha256
+}
+
+priv fn CassReader.bad(r: CassReader, reason: contract.Reason) -> contract.ArchiveError { contract.ArchiveError { line: r.line, reason } }
+
+priv fn CassReader.read(mut r: CassReader, bytes: [u8]) -> Option<CassRow> fails { std.json.Bad, std.Malformed, msgpack.Error, contract.ArchiveError } {
+    if r.done { fail r.bad(.OutOfOrder) }
+    let json = std.json.Cursor.new(bytes)
+    let kind = json.str_or("type", "")?
+    if (r.line == 1) != (kind == "header") { fail r.bad(.OutOfOrder) }
+    if r.split != (kind == "row_chunk" || kind == "row_end") { fail r.bad(.OutOfOrder) }
+    match kind {
+        "header" => {
+            let header = json.field("header")?
+            if header.str_or("format", "")? != CASS_FORMAT || header.u64_or("schema_version", 0)? != 3 { fail r.bad(.UnsupportedVersion) }
+            r.archive = header.str_or("archive_id", "")?
+            r.hash.update(std.bytes.of_str("cass.logical_archive.v3\0"))
+            let whole = std.text.from_utf8_slice(bytes)?
+            let made = header.u64_or("exported_at_ms", 0)?
+            r.sum(std.bytes.of_str(whole.replace("\"exported_at_ms\":$made,", "\"exported_at_ms\":0,")))
+            .None
+        }
+        "table" => {
+            let table = json.field("table")?
+            r.table = table.str_or("name", "")?
+            r.names = table.field("columns")?.decode<Vec<str>>()?
+            r.sum(bytes)
+            .None
+        }
+        "row" => {
+            r.sum(bytes)
+            .Some(r.row(json)?)
+        }
+        "row_start" => {
+            r.split = true
+            r.long.clear()
+            .None
+        }
+        "row_chunk" => {
+            let data = std.enc.base64_decode_vec(std.bytes.of_str(json.str_or("data", "")?), .Standard)?
+            if r.long.len() + data.len() > MAX_CASS_LINE { fail r.bad(.Malformed) }
+            r.long.push_bytes(data)
+            .None
+        }
+        "row_end" => {
+            r.split = false
+            r.rows += 1
+            r.hash.update(r.long)
+            .Some(r.cells(std.json.Cursor.new(r.long))?)
+        }
+        "completion" => {
+            let end = json.field("completion")?
+            if end.u64_or("records", 0)? != r.rows { fail r.bad(.WrongCount) }
+            let hash = r.hash
+            let hex = ""
+            std.enc.push_hex_in(mut hex, hash.finish(), 32, .Lower)
+            if end.str_or("content_sha256", "")? != hex { fail r.bad(.WrongDigest) }
+            r.sha256 = hex
+            r.done = true
+            .None
+        }
+        _ => fail r.bad(.Malformed),
+    }
+}
+
+priv fn CassReader.sum(mut r: CassReader, bytes: [u8]) {
+    r.hash.update(bytes)
+    r.hash.update([10])
+}
+
+priv fn CassReader.row(mut r: CassReader, json: std.json.Cursor) -> CassRow fails { std.json.Bad, std.Malformed, msgpack.Error, contract.ArchiveError } {
+    r.rows += 1
+    r.cells(json)?
+}
+
+priv fn CassReader.cells(r: CassReader, json: std.json.Cursor) -> CassRow fails { std.json.Bad, std.Malformed, msgpack.Error, contract.ArchiveError } {
+    let cells: Vec<sqlite.Value> = []
+    let wanted = r.table == "agents" || r.table == "workspaces" || r.table == "conversations" || r.table == "messages"
+    let values = json.field("values")?
+    while wanted && values.next_elem()? is .Some(one) {
+        cells.push(match one.str_or("kind", "")? {
+            "integer" => .Int(one.i64_or("value", 0)?),
+            "text" => .Text(one.str_or("value", "")?),
+            "blob" => .Text(unpack(std.enc.base64_decode_vec(std.bytes.of_str(one.str_or("value", "")?), .Standard)?)?),
+            _ => .Null,
+        })
+    }
+    if wanted && cells.len() != r.names.len() { fail r.bad(.Malformed) }
+    CassRow { line: r.line, table: r.table.clone(), names: r.names.clone(), cells }
+}
+
+/// The MessagePack value in `src` as JSON. Binary data becomes null, because cass stores none.
+priv fn unpack(src: [u8]) -> str fails { msgpack.Error } {
+    let doc = msgpack.decode_doc_with(src, msgpack.Options { max_bytes: MAX_CASS_LINE, max_string_bytes: MAX_CASS_LINE.to_u32() })?
+    let out = ""
+    push_json(mut out, doc, doc.root())
+    out
+}
+
+priv fn push_json(mut out: str, doc: msgpack.Doc, node: msgpack.Node) {
+    match doc.kind(node) {
+        .Bool => out.push(if doc.as_bool(node) ?? false { "true" } else { "false" }),
+        .Int => out.push("${doc.as_int64(node) ?? 0}"),
+        .Uint => out.push("${doc.as_uint64(node) ?? 0}"),
+        .F32 | .F64 => {
+            let n = doc.as_f64(node) ?? (doc.as_f32(node) ?? 0.0).to_f64()
+            out.push(if n.is_finite() { std.json.encode(n) } else { "null" })
+        }
+        .Str => out.push(std.json.encode(doc.as_str(node) ?? "")),
+        .Array => {
+            out.push("[")
+            let items = doc.array_iter(node)
+            let first = true
+            while items.next() is .Some(item) {
+                if !first { out.push(",") }
+                first = false
+                push_json(mut out, doc, item)
+            }
+            out.push("]")
+        }
+        .Map => {
+            out.push("{")
+            let pairs = doc.map_iter(node)
+            let first = true
+            while pairs.next() is .Some((key, value)) {
+                if !first { out.push(",") }
+                first = false
+                push_json(mut out, doc, key)
+                out.push(":")
+                push_json(mut out, doc, value)
+            }
+            out.push("}")
+        }
+        .Nil | .Bin | .Ext | .Timestamp => out.push("null"),
+    }
+}

@@ -5,8 +5,8 @@
 lockfile = true
 
 [tasks.setup]
-description = "Fetch the pinned SQLite source"
-run = "build/fetch-sqlite.sh"
+description = "Fetch the pinned SQLite source and Blood packages"
+run = ["build/fetch-sqlite.sh", "blood pkg fetch"]
 
 [tasks.verify]
 description = "Check, lint, test and build recall"
