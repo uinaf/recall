@@ -20,7 +20,8 @@ recall read m7 --workspace "$PWD" --reply
 `m7` stands in for an ID returned by search. An assistant reply can describe an intended change. Check the implementation before reporting that it shipped.
 
 - Only `recall index` writes. Run it again to pick up new conversations.
-- A reply with a `snapshot` time may miss anything newer than that time.
+- A reply with a `snapshot` time may miss anything newer than that time. With `unknown`, it may miss anything.
+- A conversation belongs to the folder where it started, even if the agent changed folder later.
 - `recall doctor` shows what the index covers and which agents it cannot read.
 - Replies are JSON on standard output. `recall --help` lists every option.
 

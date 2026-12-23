@@ -15,7 +15,8 @@ usage: recall search --workspace DIR [--all] < keywords
 
 DIR is an absolute path. Search reads 1 to 12 keywords from standard input.
 --all includes prompts that no person typed. --recover also reads Codex
-threads whose transcript is gone, from the Codex history database.
+threads whose transcript is gone, from the Codex history database. Every later
+index run then does the same.
 
 Lookups never write. Export adds a checked archive to DIR and keeps the newest two. Restore fills
 a new index in DIR, which RECALL_HOME then selects. It also reads what `cass archive export` wrote.
@@ -138,7 +139,10 @@ priv fn keywords() -> str needs { std.sys.Stdio } fails { Failed } {
 }
 
 priv fn data_dir() -> str needs { std.sys.Env } fails { Failed } {
-    if std.sys.Env.var("RECALL_HOME") is .Some(dir) && dir.starts_with("/") { return dir }
+    if std.sys.Env.var("RECALL_HOME") is .Some(dir) && !dir.is_empty() {
+        if !dir.starts_with("/") { fail Failed { code: .InvalidInput } }
+        return dir
+    }
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && dir.starts_with("/") { return "$dir/recall" }
     "${home()?}/.local/share/recall"
 }
@@ -177,6 +181,7 @@ priv fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sy
     let dir = data_dir()?
     let from = places(recover)?
     let why = ""
+    let failed = Failed { code: .Internal, next: .Some("recall doctor") }
     let _ = try {
         private_folder(dir)?
         let s = store.Store.create("$dir/index.db")?
@@ -185,16 +190,16 @@ priv fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sy
             std.sys.Stdio.eprintln("${o.id}: ${o.scan.changed} changed, ${o.scan.unchanged} unchanged, ${o.scan.lost} lost, ${o.scan.gaps.len()} gaps")
         }
     } catch {
-        sqlite.Error { code, .. } => { why = "SQLite error $code" }
+        sqlite.Error { code, .. } => { why = "SQLite error $code"; failed = broke(code) }
         store.Problem.NotRecall => { why = "another program owns $dir/index.db" }
         store.Problem.NewerSchema => { why = "a newer recall wrote this index" }
-        store.Problem.Missing | store.Problem.Collision | store.Problem.Corrupt => { why = "the index is damaged" }
+        store.Problem.Missing | store.Problem.Collision | store.Problem.Corrupt => { why = "the index is damaged"; failed = damaged() }
         std.sys.IoError { .. } => { why = "cannot read or write a file" }
         std.os.Errno { .. } => { why = "the system has no random numbers" }
     }
     if !why.is_empty() {
         std.sys.Stdio.eprintln("index failed: $why")
-        fail Failed { code: .Internal, next: .Some("recall doctor") }
+        fail failed
     }
     doctor()?
 }
@@ -259,7 +264,8 @@ priv fn export(given: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs
             fail Failed { code: .InvalidArchive }
         }
         std.sys.IoError { kind, path } => fail blocked(kind, path),
-        _ => fail Failed { code: .Internal, next: .Some("recall doctor") },
+        sqlite.Error { code, .. } => fail broke(code),
+        _ => fail damaged(),
     }
     archived(done)
 }
@@ -295,6 +301,7 @@ priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, s
         std.sys.IoError { kind, path } => fail blocked(kind, path),
         store.Problem.NotRecall => fail refused(.InUse),
         store.Problem.NewerSchema => fail refused(.InUse),
+        sqlite.Error { code, .. } => fail broke(code),
         _ => fail Failed { code: .Internal },
     }
     archived(done)
@@ -317,11 +324,22 @@ priv fn private_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     }
 }
 
+/// Why SQLite could not work with the index.
+priv fn broke(code: i32) -> Failed {
+    let e = sqlite.Error { code, message: "" }
+    if e.busy() { return Failed { code: .Busy } }
+    Failed { code: if e.damaged() { .Damaged } else { .Internal }, next: .Some("recall doctor") }
+}
+
+priv fn damaged() -> Failed { Failed { code: .Damaged, next: .Some("recall doctor") } }
+
 priv fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }
 
 priv fn open_index() -> store.Store needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     store.Store.open("${data_dir()?}/index.db") catch {
         std.sys.IoError { .. } => fail Failed { code: .Internal },
+        sqlite.Error { code, .. } => fail broke(code),
+        store.Problem.Corrupt => fail damaged(),
         _ => fail incomplete(),
     }
 }
@@ -329,9 +347,10 @@ priv fn open_index() -> store.Store needs { sqlite.Native, std.sys.Env, std.sys.
 /// Refuses an index with a source that was never read. Otherwise, the time to report with the results.
 priv fn snapshot(mut s: store.Store) -> Option<str> needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     let from = places(false)?
-    match index.freshness(mut s, from) catch { _ => fail incomplete() } {
+    match index.freshness(mut s, from) catch { sqlite.Error { code, .. } => fail broke(code), _ => fail damaged() } {
         .Current => .None,
-        .Stale(ms) => .Some(query.date(ms)),
+        .Stale(.Some(ms)) => .Some(query.date(ms)),
+        .Stale(.None) => .Some(contract.UNKNOWN),
         .Incomplete => fail incomplete(),
     }
 }
@@ -342,7 +361,8 @@ priv fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native,
     let at = snapshot(mut s)?
     let results = query.search(mut s, within, keywords) catch {
         query.Miss.BadKeywords => fail Failed { code: .InvalidInput },
-        _ => fail Failed { code: .Internal },
+        sqlite.Error { code, .. } => fail broke(code),
+        _ => fail damaged(),
     }
     std.json.encode(contract.SearchReply { results, snapshot: at })
 }
@@ -354,11 +374,13 @@ priv fn read(within: query.Scope, id: str, reply: bool) -> str needs { sqlite.Na
     let found = query.read(mut s, within, id, reply) catch {
         query.Miss.Unavailable => fail Failed { code: .Unavailable },
         query.Miss.NoReply => fail Failed { code: .NoReply },
-        _ => fail Failed { code: .Internal },
+        sqlite.Error { code, .. } => fail broke(code),
+        _ => fail damaged(),
     }
     match found {
         .Withheld => { out.withheld = .Some(true) }
-        .Shown { text, truncated } => {
+        .Shown { text, truncated, partial } => {
+            if partial { out.partial = .Some(true) }
             out.excerpt = .Some(text.clone())
             if truncated { out.truncated = .Some(true) }
         }
@@ -373,7 +395,19 @@ priv fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails {
     let path = "${data_dir()?}/index.db"
     let s = store.Store.open(path) catch {
         store.Problem.Missing => return std.json.encode(out),
-        sqlite.Error { .. } | std.sys.IoError { .. } | store.Problem.NotRecall | store.Problem.NewerSchema | store.Problem.Corrupt | store.Problem.Collision => {
+        sqlite.Error { code, .. } => {
+            let why = broke(code)
+            if why.code == .Busy { fail why }
+            out.index = if why.code == .Damaged { .Damaged } else { .Unusable }
+            out.next = .None
+            return std.json.encode(out)
+        }
+        store.Problem.Corrupt => {
+            out.index = .Damaged
+            out.next = .None
+            return std.json.encode(out)
+        }
+        std.sys.IoError { .. } | store.Problem.NotRecall | store.Problem.NewerSchema | store.Problem.Collision => {
             out.index = .Unusable
             out.next = .None
             return std.json.encode(out)
@@ -385,7 +419,14 @@ priv fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails {
         out.index = match index.freshness(mut s, from)? { .Current => .Current, .Stale(_) => .Stale, .Incomplete => .Incomplete }
         for source in s.sources()? { out.sources.push(status(source)?) }
         if !index.worth_running(mut s, from)? { out.next = .None }
-    } catch { _ => fail Failed { code: .Internal } }
+    } catch {
+        sqlite.Error { code, .. } => {
+            if broke(code).code != .Damaged { fail broke(code) }
+            out.index = .Damaged
+            out.next = .None
+        }
+        _ => fail damaged(),
+    }
     std.json.encode(out)
 }
 

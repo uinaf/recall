@@ -65,7 +65,7 @@ test "a full scan is current until a source changes" {
             let read = find(s.sources()?, "codex")?.read_ms
             put(codex, rollout(["First", "Second"]))?
             let .Some(ms) = read else { fail std.NotFound {} }
-            assert freshness(mut s, [])? == .Stale(ms)
+            assert freshness(mut s, [])? == .Stale(.Some(ms))
             let _ = run(mut s, both(opencode, codex))?
             assert freshness(mut s, [])? == .Current
             assert bodies(mut s)? == ["First", "Keep the index local?", "Review the store", "Second"]
@@ -88,6 +88,40 @@ test "follows appended and replaced rollouts" {
     }
 }
 
+test "Codex's own databases count only once recovery has read them, and then for every run" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            let text = std.sys.Fs.read_text("fixtures/sources/codex-state.sql")?
+            change("$codex/state_5.sqlite", text.replace("HOME", codex))?
+            change("$codex/thread_history_1.sqlite", std.sys.Fs.read_text("fixtures/sources/codex-history.sql")?)?
+            let plain = [Wanted { provider: .Codex, root: codex.clone() }]
+            let touch = "UPDATE thread_items SET item_json = '{\"text\":\"Newer\"}', updated_at_ordinal = updated_at_ordinal + 9 WHERE thread_id LIKE '%3' AND item_type = 'userMessage'"
+            assert run(mut s, plain)?[0].scan == adapters.Scan { changed: 1 }
+            change("$codex/thread_history_1.sqlite", "UPDATE thread_items SET created_at_ms = created_at_ms + 1")?
+            assert freshness(mut s, plain)? == .Current
+            assert run(mut s, [Wanted { provider: .Codex, root: codex.clone(), options: adapters.Options { recover: true } }])?[0].scan.changed > 0
+            assert freshness(mut s, plain)? == .Current
+            change("$codex/thread_history_1.sqlite", touch)?
+            assert freshness(mut s, plain)? is .Stale(.Some(_))
+            assert run(mut s, plain)?[0].scan.changed == 1
+            assert freshness(mut s, plain)? == .Current
+        }?
+    }
+}
+
+test "a source that always had gaps gives no time" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            put(codex, "{broken}\n")?
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s, [])? == .Stale(.None)
+            put(codex, rollout(["First"]))?
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s, [])? == .Current
+        }?
+    }
+}
+
 test "a gap keeps the content and the last complete time" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
@@ -101,7 +135,7 @@ test "a gap keeps the content and the last complete time" {
             assert after.gaps == "[{\"session\":\"$THREAD\",\"reason\":\"shrunk\"}]"
             assert find(s.sources()?, "opencode")?.complete()
             let .Some(ms) = before.complete_ms else { fail std.NotFound {} }
-            assert freshness(mut s, [])? == .Stale(ms)
+            assert freshness(mut s, [])? == .Stale(.Some(ms))
             assert bodies(mut s)?.len() == 3
         }?
     }

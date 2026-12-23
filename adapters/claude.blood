@@ -11,7 +11,10 @@ priv const MAX_EMBEDDED: u64 = 4096
 priv fn scan_claude(mut s: store.Store, source_id: str, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     let top = "${std.sys.Fs.resolve(home)?}/projects"
     let scan = Scan {}
-    if !std.sys.Fs.exists(top)? { return scan }
+    if !std.sys.Fs.exists(top)? {
+        scan.missing(mut s, source_id)?
+        return scan
+    }
     if std.sys.Fs.lstat(top)?.kind != .Dir { fail .Unreadable }
     let report = std.fs_ops.walk_dir_report(top)?
     for path in report.skipped { scan.gap(path, .Unreadable) }
@@ -102,6 +105,7 @@ priv fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> (store.
         let .Some((role, origin, body, parts)) = turn(json, queued, kind, session.origin)? else { continue }
         let place = if cwd == session.workspace { "" } else { "\"cwd\":${std.json.encode(cwd)}," }
         if queued is .Some(_) { place.push("\"queued\":true,") }
+        if role == .System && body.starts_with("<command-name>") { place.push("\"command\":true,") }
         messages.push(store.Message {
             native_key: key, ordinal: line - 1, role, origin, body,
             time_ms: match json.opt_str("timestamp")? { .Some(stamp) => millis(stamp)?, .None => .None },

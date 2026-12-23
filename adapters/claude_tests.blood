@@ -168,6 +168,8 @@ test "follows growth and moves, and keeps content through damage and cleanup" {
             let after = s.ask("SELECT id FROM messages ORDER BY ordinal", [])?
             assert after.len() == 3
             assert after[..2] == before
+            std.sys.Fs.rename("$home/projects", "$home/away")?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: "", reason: .Unreadable }] }
         }?
     }
 }

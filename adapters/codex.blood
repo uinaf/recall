@@ -24,6 +24,7 @@ priv struct Lineage { parent: Option<str>, session: contract.SessionOrigin, prom
 priv fn scan_codex(mut s: store.Store, source_id: str, home: str, options: Options) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     let root = std.sys.Fs.resolve(home)?
     let scan = Scan {}
+    if !std.sys.Fs.exists("$root/${FOLDERS[0]}")? && !std.sys.Fs.exists("$root/${FOLDERS[1]}")? { scan.missing(mut s, source_id)? }
     let folders = survey(root, options.exclude, mut scan)?
     let ids = folders.files.keys()
     ids.sort()

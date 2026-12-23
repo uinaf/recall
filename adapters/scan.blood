@@ -47,6 +47,11 @@ fn Scan.gap(mut scan: Scan, session: str, reason: Reason) {
     scan.gaps.push(Gap { session: session.clone(), reason })
 }
 
+/// Records a gap when the folder that holds the history is gone although the index has some of it.
+fn Scan.missing(mut scan: Scan, mut s: store.Store, source_id: str) needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    if !s.session_ids(source_id)?.is_empty() { scan.gap("", .Unreadable) }
+}
+
 /// Stores `messages` with `cursor`, or records why it could not. What no archive can hold must not
 /// get into the index, because it would block every export.
 fn Scan.commit(mut scan: Scan, mut s: store.Store, session: store.Session, messages: [store.Message], cursor: str) needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
