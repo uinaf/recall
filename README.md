@@ -59,3 +59,7 @@ dist/recall --version
 ## Contributing
 
 Use synthetic examples in issues. Keep real transcripts, private paths and credentials off GitHub.
+
+## License
+
+[MIT](LICENSE)
