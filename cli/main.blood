@@ -4,7 +4,7 @@ priv const VERSION: str = "0.0.0"
 
 priv const USAGE: str = """
 usage: recall search --workspace DIR [--all] < keywords
-       recall read ID --workspace DIR [--reply] [--all]
+       recall read ID --workspace DIR [--reply | --before] [--from N] [--all]
        recall doctor
        recall index [--recover]
        recall export DIR
@@ -15,6 +15,8 @@ usage: recall search --workspace DIR [--all] < keywords
        recall --version
 
 DIR is an absolute path. Search reads 1 to 12 keywords from standard input.
+Read shows the prompt, with --reply what the agent answered, or with --before what the agent said
+before it. --from skips the first N characters of a long message.
 --all includes prompts that no person typed. --recover also reads Codex
 threads whose transcript is gone, from the Codex history database. Every later
 index run then does the same. Index and restore wait up to 10 minutes for another run that writes.
@@ -78,13 +80,13 @@ priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys
     match args[0] {
         "search" => {
             let request = parse(args[1..])?
-            if request.id is .Some(_) || request.reply { fail wrong(.BadArguments) }
+            if request.id is .Some(_) || request.part is .Some(_) || request.from is .Some(_) { fail wrong(.BadArguments) }
             search(within(request)?, keywords()?)?
         }
         "read" => {
             let request = parse(args[1..])?
             let .Some(id) = request.id else { fail wrong(.BadArguments) }
-            read(within(request)?, id, request.reply)?
+            read(within(request)?, id, request.part ?? .Prompt, request.from ?? 0)?
         }
         "doctor" => {
             if args.len() != 1 { fail wrong(.BadArguments) }
@@ -113,7 +115,7 @@ priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys
 }
 
 @derive(std.Eq, std.Show)
-priv struct Request { id: Option<str> = .None, workspace: Option<str> = .None, all: bool = false, reply: bool = false }
+priv struct Request { id: Option<str> = .None, workspace: Option<str> = .None, all: bool = false, part: Option<query.Part> = .None, from: Option<u64> = .None }
 
 priv fn parse(args: [str]) -> Request fails { Failed } {
     let out = Request {}
@@ -122,7 +124,15 @@ priv fn parse(args: [str]) -> Request fails { Failed } {
         let arg = args[i].clone()
         i += 1
         if arg == "--all" { out.all = true; continue }
-        if arg == "--reply" { out.reply = true; continue }
+        if (arg == "--reply" || arg == "--before") && out.part is .None {
+            out.part = .Some(if arg == "--reply" { .Reply } else { .Before })
+            continue
+        }
+        if arg == "--from" && i < args.len() && out.from is .None {
+            out.from = .Some(std.text.parse_u64(args[i]) catch { std.Overflow { .. } | std.Malformed { .. } => fail wrong(.BadArguments) })
+            i += 1
+            continue
+        }
         if arg == "--workspace" && i < args.len() && out.workspace is .None {
             out.workspace = .Some(args[i].clone())
             i += 1
@@ -433,34 +443,30 @@ priv fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native,
     let s = open_index(dir)?
     defer s.close()
     let at = snapshot(mut s, dir)?
-    let results = query.search(mut s, within, keywords) catch {
+    let found = query.search(mut s, within, keywords) catch {
         query.Miss.BadKeywords => fail wrong(if has_keyword(keywords) { .TooManyKeywords } else { .NoKeywords }),
         sqlite.Error { code, .. } => fail broke(code, dir),
         _ => fail damaged(dir),
     }
-    std.json.encode(contract.SearchReply { results, snapshot: at })
+    std.json.encode(contract.SearchReply { results: found.results, weak: if found.weak { .Some(true) } else { .None }, snapshot: at })
 }
 
-priv fn read(within: query.Scope, id: str, reply: bool) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+priv fn read(within: query.Scope, id: str, part: query.Part, from: u64) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     let dir = data_dir()?
     let s = open_index(dir)?
     defer s.close()
-    let out = contract.ReadReply { id: id.clone(), snapshot: snapshot(mut s, dir)? }
-    let found = query.read(mut s, within, id, reply) catch {
+    let at = snapshot(mut s, dir)?
+    let found = query.read(mut s, within, id, part, from) catch {
         query.Miss.Unavailable => fail Failed { code: .Unavailable },
         query.Miss.NoReply => fail Failed { code: .NoReply },
         sqlite.Error { code, .. } => fail broke(code, dir),
         _ => fail damaged(dir),
     }
-    match found {
-        .Withheld => { out.withheld = .Some(true) }
-        .Shown { text, truncated, partial } => {
-            if partial { out.partial = .Some(true) }
-            out.excerpt = .Some(text.clone())
-            if truncated { out.truncated = .Some(true) }
-        }
-    }
-    std.json.encode(out)
+    std.json.encode(contract.ReadReply {
+        id: id.clone(), excerpt: found.text, snapshot: at,
+        truncated: if found.truncated { .Some(true) } else { .None },
+        partial: if found.partial { .Some(true) } else { .None },
+    })
 }
 
 priv fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {

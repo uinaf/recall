@@ -1,7 +1,10 @@
 namespace contract
 
 /// The longest excerpt a read returns, in Unicode scalar values.
-pub const EXCERPT_CHARS: u64 = 480
+pub const EXCERPT_CHARS: u64 = 4000
+
+/// The longest excerpt of one search result, in Unicode scalar values.
+pub const RESULT_CHARS: u64 = 300
 
 /// The most references a search returns.
 pub const MAX_RESULTS: u64 = 5
@@ -9,7 +12,8 @@ pub const MAX_RESULTS: u64 = 5
 /// The `snapshot` of an index with a source that was never read without gaps.
 pub const UNKNOWN: str = "unknown"
 
-/// A citation. `session` is the provider's own ID and `index` the message's position in it.
+/// A citation. `session` is the provider's own ID and `index` the message's position in it. `excerpt`
+/// is the part of the prompt that matches best.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Reference {
@@ -18,6 +22,7 @@ pub struct Reference {
     pub source: str
     pub index: u64
     pub date: Option<str>
+    pub excerpt: str
 }
 
 /// `snapshot` is present only when results may miss something. It is the time the index can vouch for,
@@ -27,18 +32,19 @@ pub struct Reference {
 pub struct SearchReply {
     pub v: u32 = VERSION
     pub results: Vec<Reference>
+    /// Present when no prompt has two of the keywords, so that each result has only one.
+    @std.Json(omit_empty) pub weak: Option<bool> = .None
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
 }
 
-/// Exactly one of `excerpt` and `withheld` is present.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct ReadReply {
     pub v: u32 = VERSION
     pub id: str
-    @std.Json(omit_empty) pub excerpt: Option<str> = .None
+    pub excerpt: str
+    /// Present when the message goes on after this excerpt.
     @std.Json(omit_empty) pub truncated: Option<bool> = .None
-    @std.Json(omit_empty) pub withheld: Option<bool> = .None
     /// Present when the source had already shortened or redacted this message.
     @std.Json(omit_empty) pub partial: Option<bool> = .None
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
@@ -177,7 +183,7 @@ pub struct SkillReply {
     @std.Json(omit_empty) pub next: Option<str> = .None
 }
 
-/// The process exit status for `code`. Success, an empty search and a withheld excerpt exit 0.
+/// The process exit status for `code`. Success and an empty search exit 0.
 pub fn Code.exit(code: Code) -> u8 {
     match code {
         .Internal => 1,

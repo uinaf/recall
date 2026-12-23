@@ -39,14 +39,14 @@ const ASKED: str = "ma5612005b1fe4107"
 const REPLIED: str = "mb276a51666fe6d51"
 const LAST: str = "m20ad2e2d0ff6c611"
 
-fn ids(found: [contract.Reference]) -> Vec<str> {
+fn ids(found: Found) -> Vec<str> {
     let out: Vec<str> = []
-    for r in found { out.push(r.id.clone()) }
+    for r in found.results { out.push(r.id.clone()) }
     out
 }
 
-fn missed(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Option<Miss> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
-    let _ = read(mut s, scope, id, reply) catch {
+fn missed(mut s: store.Store, scope: Scope, id: str, part: Part) -> Option<Miss> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let _ = read(mut s, scope, id, part) catch {
         Miss.Unavailable => return .Some(.Unavailable),
         Miss.NoReply => return .Some(.NoReply),
         Miss.BadKeywords => return .Some(.BadKeywords),
@@ -59,9 +59,9 @@ test "answers the worked example" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             let found = search(mut s, demo(false), "index local")?
-            assert std.json.encode(contract.SearchReply { results: found }) == std.sys.Fs.read_text("fixtures/common/search.json")?.trim()
-            assert read(mut s, demo(false), ASKED, false)? == .Shown { text: "Keep the index local?", truncated: false, partial: false }
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: false }
+            assert std.json.encode(contract.SearchReply { results: found.results }) == std.sys.Fs.read_text("fixtures/common/search.json")?.trim()
+            assert read(mut s, demo(false), ASKED, .Prompt)? == Excerpt { text: "Keep the index local?" }
+            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "Yes. Use SQLite." }
         }?
     }
 }
@@ -70,8 +70,8 @@ test "says when a source had only part of a message" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             change(mut s, "UPDATE messages SET partial = 1 WHERE id = ?", [.Text(REPLIED)])?
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: true }
-            assert read(mut s, demo(false), ASKED, false)? == .Shown { text: "Keep the index local?", truncated: false, partial: false }
+            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "Yes. Use SQLite.", partial: true }
+            assert read(mut s, demo(false), ASKED, .Prompt)? == Excerpt { text: "Keep the index local?" }
         }?
     }
 }
@@ -79,23 +79,23 @@ test "says when a source had only part of a message" {
 test "delegated prompts and other workspaces stay out" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            let all = search(mut s, demo(true), "index local")?
+            let all = search(mut s, demo(true), "index local")?.results
             assert all.len() == 2
             let child = if all[0].session == "s3" { all[0].clone() } else { all[1].clone() }
             assert child.session == "s3"
-            assert missed(mut s, demo(false), child.id, false)? == .Some(.Unavailable)
-            assert missed(mut s, demo(true), child.id, false)? == .None
+            assert missed(mut s, demo(false), child.id, .Prompt)? == .Some(.Unavailable)
+            assert missed(mut s, demo(true), child.id, .Prompt)? == .None
             for origin in ["original", "unknown"] {
                 change(mut s, "UPDATE messages SET origin = ? WHERE id = ?", [.Text(origin.clone()), .Text(child.id.clone())])?
                 assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
             }
             let other = Scope { workspaces: ("/demo/other", "/demo/other") }
-            let there = search(mut s, other, "index local")?
+            let there = search(mut s, other, "index local")?.results
             assert there.len() == 1
-            assert missed(mut s, demo(true), there[0].id, false)? == .Some(.Unavailable)
-            assert missed(mut s, other, ASKED, true)? == .Some(.Unavailable)
-            assert missed(mut s, demo(true), "m0", false)? == .Some(.Unavailable)
-            assert missed(mut s, demo(true), REPLIED, false)? == .Some(.Unavailable)
+            assert missed(mut s, demo(true), there[0].id, .Prompt)? == .Some(.Unavailable)
+            assert missed(mut s, other, ASKED, .Reply)? == .Some(.Unavailable)
+            assert missed(mut s, demo(true), "m0", .Prompt)? == .Some(.Unavailable)
+            assert missed(mut s, demo(true), REPLIED, .Prompt)? == .Some(.Unavailable)
         }?
     }
 }
@@ -103,31 +103,67 @@ test "delegated prompts and other workspaces stay out" {
 test "a reply never comes from a later turn" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            assert missed(mut s, demo(false), LAST, true)? == .Some(.NoReply)
+            assert missed(mut s, demo(false), LAST, .Reply)? == .Some(.NoReply)
             say(mut s, REPLIED, "")?
-            assert missed(mut s, demo(false), ASKED, true)? == .Some(.NoReply)
+            assert missed(mut s, demo(false), ASKED, .Reply)? == .Some(.NoReply)
             change(mut s, "UPDATE messages SET role = 'assistant' WHERE id = ?", [.Text(LAST)])?
             change(mut s, "UPDATE messages SET role = 'user' WHERE id = ?", [.Text(REPLIED)])?
-            assert missed(mut s, demo(false), ASKED, true)? == .Some(.NoReply)
+            assert missed(mut s, demo(false), ASKED, .Reply)? == .Some(.NoReply)
             change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = ?", [.Text(REPLIED)])?
-            assert missed(mut s, demo(false), ASKED, true)? == .None
+            assert missed(mut s, demo(false), ASKED, .Reply)? == .None
             change(mut s, "UPDATE messages SET role = 'system', metadata = '{\"command\":true}' WHERE id = ?", [.Text(REPLIED)])?
-            assert missed(mut s, demo(false), ASKED, true)? == .Some(.NoReply)
+            assert missed(mut s, demo(false), ASKED, .Reply)? == .Some(.NoReply)
             change(mut s, "UPDATE messages SET metadata = '{}' WHERE id = ?", [.Text(REPLIED)])?
-            assert missed(mut s, demo(false), ASKED, true)? == .None
+            assert missed(mut s, demo(false), ASKED, .Reply)? == .None
         }?
     }
 }
 
-test "withholds secrets before cutting the text" {
+test "hides secrets before cutting the text" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            say(mut s, REPLIED, "${"é".repeat(600)} the password is x")?
-            assert read(mut s, demo(false), ASKED, true)? == .Withheld
-            say(mut s, REPLIED, "é".repeat(480))?
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "é".repeat(480), truncated: false, partial: false }
-            say(mut s, REPLIED, "é".repeat(481))?
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "é".repeat(480), truncated: true, partial: false }
+            say(mut s, REPLIED, "${"é".repeat(contract.EXCERPT_CHARS - 16)} the password is hunter2")?
+            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "${"é".repeat(contract.EXCERPT_CHARS - 16)} the password is", truncated: true }
+            assert read(mut s, demo(false), ASKED, .Reply, contract.EXCERPT_CHARS)? == Excerpt { text: " [hidden]" }
+            say(mut s, REPLIED, "é".repeat(contract.EXCERPT_CHARS))?
+            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "é".repeat(contract.EXCERPT_CHARS) }
+            assert read(mut s, demo(false), ASKED, .Reply, contract.EXCERPT_CHARS + 1)? == Excerpt { text: "" }
+        }?
+    }
+}
+
+test "reads what the agent said before the prompt" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            assert missed(mut s, demo(false), ASKED, .Before)? == .Some(.NoReply)
+            change(mut s, "UPDATE messages SET session_id = (SELECT session_id FROM messages WHERE id = ?1), ordinal = 99 WHERE id = ?2", [.Text(ASKED), .Text(LAST)])?
+            assert read(mut s, demo(false), LAST, .Before)? == Excerpt { text: "Yes. Use SQLite." }
+            assert missed(mut s, Scope { workspaces: ("/demo/other", "/demo/other") }, LAST, .Before)? == .Some(.Unavailable)
+        }?
+    }
+}
+
+test "each result shows the part that matches, without secrets" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            say(mut s, LAST, "${"Filler words. ".repeat(100)}\n\nMove the harbour lights,\nplease. ${"More words. ".repeat(100)}")?
+            let shown = search(mut s, demo(false), "harbour lights")?.results[0].excerpt.clone()
+            assert shown.contains("Move the harbour lights, please.")
+            assert shown.starts_with("…") && shown.ends_with("…") && !cut(shown, 0, contract.RESULT_CHARS + 1).1
+            say(mut s, LAST, "The harbour password is hunter2")?
+            for terms in ["harbour password", "hunter2"] { assert search(mut s, demo(false), terms)?.results[0].excerpt == "The harbour password is [hidden]" }
+        }?
+    }
+}
+
+test "one keyword is a weak match when no prompt has two" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let found = search(mut s, demo(false), "index absent missing")?
+            assert found.weak && ids(found) == [ASKED]
+            assert !search(mut s, demo(false), "index local absent")?.weak
+            assert !search(mut s, demo(false), "index")?.weak
+            assert search(mut s, demo(false), "absent missing")? == Found { results: [] }
         }?
     }
 }
@@ -148,12 +184,12 @@ test "any two keywords match, and one keyword matches alone" {
 test "two forms of one keyword are one match" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            assert ids(search(mut s, demo(false), "index indexing absent")?) == []
+            assert search(mut s, demo(false), "index indexing absent")?.weak
             assert ids(search(mut s, demo(false), "Index indexes")?) == [ASKED]
             assert ids(search(mut s, demo(false), "indexing local locals")?) == [ASKED]
             assert ids(search(mut s, demo(false), "Ⓐ")?) == []
             say(mut s, LAST, "Günlük")?
-            assert ids(search(mut s, demo(false), "gunluk günlük absent")?) == []
+            assert search(mut s, demo(false), "gunluk günlük absent")?.weak
         }?
     }
 }
@@ -162,7 +198,6 @@ test "matches word stems and orders by rank, then newest" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             assert ids(search(mut s, demo(false), "indexes keeping")?) == [ASKED]
-            assert ids(search(mut s, demo(false), "index absent")?) == []
             assert ids(search(mut s, demo(false), "backup")?) == [LAST]
             assert ids(search(mut s, demo(false), "GÜNLÜĞÜ")?) == [LAST]
             say(mut s, LAST, "Keep the index local?")?
@@ -180,11 +215,11 @@ test "a lookup sees one state while the index changes" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             s.lookup() { mut s =>
-                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: false }
+                assert turn(mut s, demo(false), ASKED, .Reply, 0)? == Excerpt { text: "Yes. Use SQLite." }
                 say(mut s, REPLIED, "Changed")?
-                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: false }
+                assert turn(mut s, demo(false), ASKED, .Reply, 0)? == Excerpt { text: "Yes. Use SQLite." }
             }?
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Changed", truncated: false, partial: false }
+            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "Changed" }
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
         }?

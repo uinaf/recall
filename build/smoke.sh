@@ -46,7 +46,7 @@ expect 0 "recall 0.0.0 (sqlite 3.55.0)" --version
 expect 2 "$(refused_input unknown_command)" --unknown
 grep -q '^usage: ' "$home/stderr" || { echo "a command mistake does not print the usage" >&2; exit 1; }
 expect 2 "$(refused_input unknown_command)"
-for wrong in 'index --all' 'doctor now' 'export' 'verify' 'restore a b' 'search' 'search --reply --workspace /demo' 'read --workspace /demo' 'read m1' 'read m1 --nope --workspace /demo' 'skill vim'; do
+for wrong in 'index --all' 'doctor now' 'export' 'verify' 'restore a b' 'search' 'search --reply --workspace /demo' 'search --from 1 --workspace /demo' 'read m1 --reply --before --workspace /demo' 'read m1 --from x --workspace /demo' 'read --workspace /demo' 'read m1' 'read m1 --nope --workspace /demo' 'skill vim'; do
   echo index | expect 2 "$(refused_input bad_arguments)" $wrong
 done
 usage=$(run --help) || true
@@ -88,7 +88,7 @@ grep -q '"index":"current"' "$home/reply" || { cat "$home/reply" "$home/stderr" 
 asked=$(find_id 'index local' /demo)
 expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" read "$asked" --workspace /demo
 expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo/ --reply
-echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\"}]}" search --workspace /demo
+echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\",\"excerpt\":\"Keep the index local?\"}]}" search --workspace /demo
 expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" read "$asked" --workspace /./demo//.
 echo 'child' | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 for word in --help -h help; do
@@ -111,7 +111,12 @@ foreign=$(find_id 'index local' /elsewhere)
 [ -n "$foreign" ]
 expect 3 "$(error unavailable)" read "$foreign" --workspace /demo --all --reply
 
-expect 0 "{\"v\":1,\"id\":\"$(find_id backup /demo)\",\"withheld\":true}" read "$(find_id backup /demo)" --workspace /demo --reply
+backup=$(find_id backup /demo)
+expect 0 "{\"v\":1,\"id\":\"$backup\",\"excerpt\":\"The password is [hidden].\"}" read "$backup" --workspace /demo --reply
+expect 0 "{\"v\":1,\"id\":\"$backup\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$backup" --workspace /demo --before
+expect 0 "{\"v\":1,\"id\":\"$backup\",\"excerpt\":\"SQLite.\"}" read "$backup" --workspace /demo --before --from 9
+expect 3 "$(error no_reply)" read "$asked" --workspace /demo --before
+echo 'backup nowhere' | run search --workspace /demo | grep -q "\"id\":\"$backup\".*\"weak\":true" || { echo "one keyword does not find a weak match" >&2; exit 1; }
 expect 3 "$(error no_reply)" read "$(find_id release /demo)" --workspace /demo --reply
 
 for bad in / // /. demo /demo/../other ''; do

@@ -15,12 +15,30 @@ pub enum Miss {
     BadKeywords,
     /// No such prompt in this scope. A prompt in another scope looks the same.
     Unavailable,
-    /// The turn ended without a reply.
+    /// The agent said nothing there.
     NoReply,
 }
 
+/// What to read of the turn that a prompt starts.
+@derive(Copy, std.Eq, std.Show)
+pub enum Part {
+    Prompt,
+    /// The last thing the agent said before the next prompt.
+    Reply,
+    /// The last thing the agent said before this prompt.
+    Before,
+}
+
+/// `partial` tells that the source had already shortened or redacted the message.
 @derive(std.Eq, std.Show)
-pub enum Excerpt { Shown { text: str, truncated: bool, partial: bool }, Withheld }
+pub struct Excerpt { pub text: str, pub truncated: bool = false, pub partial: bool = false }
+
+@derive(std.Eq, std.Show)
+pub struct Found {
+    pub results: Vec<contract.Reference>
+    /// No prompt has two of the keywords, so each result has only one.
+    pub weak: bool = false
+}
 
 priv const VISIBLE: str = """
 FROM sessions s JOIN messages m ON m.session_id = s.id JOIN sources x ON x.id = s.source_id
@@ -33,19 +51,23 @@ fn Scope.params(s: Scope) -> Vec<sqlite.Value> {
 
 /// The best matches, best first. Ranking sees only the prompts in `scope`, so other workspaces
 /// cannot influence it.
-pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Found needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let terms = split(keywords)?
     s.lookup() { mut s => {
         let kept = distinct(mut s, terms)?
-        if kept.is_empty() { return [] }
-        ranked(mut s, scope, match_expression(kept))?
+        if kept.is_empty() { return Found { results: [] } }
+        gather(mut s, scope)?
+        let results = ranked(mut s, match_expression(kept))?
+        if !results.is_empty() || kept.len() == 1 { return Found { results } }
+        let results = ranked(mut s, any_of(kept))?
+        Found { weak: !results.is_empty(), results }
     } }?
 }
 
 /// The text table is temporary, so ending the lookup drops it. A forked session repeats earlier
 /// prompts with their time, and only one session's copy counts.
 /// The table is slow to fill unless keys arrive in order.
-priv fn ranked(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+priv fn gather(mut s: store.Store, scope: Scope) needs { sqlite.Native } fails { sqlite.Error } {
     let _ = s.ask("CREATE VIRTUAL TABLE temp.prompts USING fts5(body, $TOKENIZER)", [])?
     let _ = s.ask("""
 INSERT INTO temp.prompts(rowid, body) SELECT key, body FROM (
@@ -55,9 +77,12 @@ INSERT INTO temp.prompts(rowid, body) SELECT key, body FROM (
   ) GROUP BY provider, body, coalesce(time_ms, id), nth
 ) ORDER BY key
 """, scope.params())?
+}
+
+priv fn ranked(mut s: store.Store, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     let out: Vec<contract.Reference> = []
     for row in s.ask("""
-SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms
+SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, p.body
 FROM temp.prompts p JOIN messages m ON m.key = p.rowid JOIN sessions s ON s.id = m.session_id
 JOIN sources x ON x.id = s.source_id
 WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
@@ -66,32 +91,75 @@ WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
             id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
             index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
             date: match row[4] { .Int(ms) => .Some(date(ms)), _ => .None },
+            excerpt: passage(mut s, masked(text(row[5])?), expression)?,
         })
     }
     out
 }
 
-/// The prompt `id`, or with `reply` the last thing the assistant said before the next prompt. A
-/// prompt that was queued while the assistant worked belongs to the same turn, and a command starts
-/// another one.
-pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
-    s.lookup() { mut s => turn(mut s, scope, id, reply)? }?
+/// The part of `shown` that matches `expression` best, or its start if the match is hidden. SQLite
+/// sees only the masked text, so an excerpt cannot start inside a secret.
+priv fn passage(mut s: store.Store, shown: str, expression: str) -> str needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let _ = s.ask("CREATE VIRTUAL TABLE IF NOT EXISTS temp.shown USING fts5(body, $TOKENIZER)", [])?
+    let _ = s.ask("DELETE FROM temp.shown", [])?
+    let _ = s.ask("INSERT INTO temp.shown(body) VALUES (?)", [.Text(shown.clone())])?
+    let found = s.ask("SELECT snippet(shown, 0, '', '', '…', 32) FROM temp.shown WHERE shown MATCH ?", [.Text(expression.clone())])?
+    let line = one_line(if found.is_empty() { shown.clone() } else { text(found[0][0])? })
+    let (out, more) = cut(line, 0, contract.RESULT_CHARS)
+    if more { "$out…" } else { out }
 }
 
-priv fn turn(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+priv fn one_line(text: str) -> str {
+    let out = ""
+    for word in std.text.split_whitespace(text) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// At most `limit` characters after the first `from`, and whether more follow.
+priv fn cut(text: str, from: u64, limit: u64) -> (str, bool) {
+    let out = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count >= from {
+            if count - from == limit { return (out, true) }
+            out.push_char(c)
+        }
+        count += 1
+    }
+    (out, false)
+}
+
+/// One message of the turn that the prompt `id` starts, without its first `from` characters. A prompt
+/// that was queued while the assistant worked belongs to the same turn, and a command starts another one.
+pub fn read(mut s: store.Store, scope: Scope, id: str, part: Part = .Prompt, from: u64 = 0) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    s.lookup() { mut s => turn(mut s, scope, id, part, from)? }?
+}
+
+priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = scope.params()
     params.push(.Text(id.clone()))
     let found = s.ask("SELECT m.body, m.partial, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?
     if found.is_empty() { fail .Unavailable }
-    if !reply { return excerpt(found[0])? }
-    let said = s.ask("""
+    let place = [found[0][2].clone(), found[0][3].clone()]
+    let said = match part {
+        .Prompt => found,
+        .Before => s.ask("""
+SELECT body, partial FROM messages WHERE session_id = ? AND role = 'assistant' AND body != '' AND ordinal < ?
+ORDER BY ordinal DESC LIMIT 1
+""", place)?,
+        .Reply => s.ask("""
 SELECT body, partial FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
   AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND ordinal > ?2
     AND CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END), 9223372036854775807)
 ORDER BY ordinal DESC LIMIT 1
-""", [found[0][2].clone(), found[0][3].clone()])?
+""", place)?,
+    }
     if said.is_empty() { fail .NoReply }
-    excerpt(said[0])?
+    let (text, truncated) = cut(masked(text(said[0][0])?), from, contract.EXCERPT_CHARS)
+    Excerpt { text, truncated, partial: said[0][1] == .Int(1) }
 }
 
 /// RFC 3339 in UTC, to the second.
@@ -141,20 +209,12 @@ priv fn match_expression(terms: [str]) -> str {
     out
 }
 
-priv fn text(v: sqlite.Value) -> str fails { store.Problem } {
-    match v { .Text(s) => s.clone(), _ => fail .Corrupt }
+priv fn any_of(terms: [str]) -> str {
+    let out = ""
+    for term in terms { out.push(if out.is_empty() { "\"$term\"" } else { " OR \"$term\"" }) }
+    out
 }
 
-priv fn excerpt(row: [sqlite.Value]) -> Excerpt fails { store.Problem } {
-    let text = text(row[0])?
-    let partial = row[1] == .Int(1)
-    if sensitive(text) { return .Withheld }
-    let out = ""
-    let count: u64 = 0
-    for c in text.chars() {
-        if count == contract.EXCERPT_CHARS { return .Shown { text: out, truncated: true, partial } }
-        out.push_char(c)
-        count += 1
-    }
-    .Shown { text: out, truncated: false, partial }
+priv fn text(v: sqlite.Value) -> str fails { store.Problem } {
+    match v { .Text(s) => s.clone(), _ => fail .Corrupt }
 }
