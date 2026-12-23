@@ -153,6 +153,9 @@ test "follows growth and moves, and keeps content through damage and cleanup" {
             let before = s.ask("SELECT id FROM messages ORDER BY ordinal", [])?
             put(path, typed("a", "One"))?
             assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Shrunk }] }
+            let current = s.checkpoint("local-1", FIRST)? ?? ""
+            s.update() { mut s => s.put_checkpoint("local-1", FIRST, current.replace(CLAUDE_READER, "claude-0"))? }?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Shrunk }] }
             put(path, "${typed("a", "One")}{broken}\n")?
             assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Malformed }] }
             std.sys.Fs.remove(path)?

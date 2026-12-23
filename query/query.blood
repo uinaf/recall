@@ -66,7 +66,8 @@ WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
     out
 }
 
-/// The prompt `id`, or with `reply` the last thing the assistant said before the next prompt.
+/// The prompt `id`, or with `reply` the last thing the assistant said before the next prompt. A
+/// prompt that was queued while the assistant worked belongs to the same turn.
 pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     s.lookup() { mut s => turn(mut s, scope, id, reply)? }?
 }
@@ -79,7 +80,7 @@ priv fn turn(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt 
     if !reply { return excerpt(found[0][0])? }
     let said = s.ask("""
 SELECT body FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
-  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND role = 'user' AND ordinal > ?2), 9223372036854775807)
+  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND role = 'user' AND ordinal > ?2 AND json_extract(metadata, '$$.queued') IS NULL), 9223372036854775807)
 ORDER BY ordinal DESC LIMIT 1
 """, [found[0][1].clone(), found[0][2].clone()])?
     if said.is_empty() { fail .NoReply }

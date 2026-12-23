@@ -101,6 +101,7 @@ priv fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> (store.
         if file.id.starts_with("agent-") && session.parent_native_id is .None { session.parent_native_id = json.opt_str("sessionId")? }
         let .Some((role, origin, body, parts)) = turn(json, queued, kind, session.origin)? else { continue }
         let place = if cwd == session.workspace { "" } else { "\"cwd\":${std.json.encode(cwd)}," }
+        if queued is .Some(_) { place.push("\"queued\":true,") }
         messages.push(store.Message {
             native_key: key, ordinal: line - 1, role, origin, body,
             time_ms: match json.opt_str("timestamp")? { .Some(stamp) => millis(stamp)?, .None => .None },

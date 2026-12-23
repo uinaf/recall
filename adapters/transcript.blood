@@ -10,9 +10,11 @@ priv enum Settled { Yes, Empty }
 /// Brings the session in `file` up to date. `reader` is part of the cursor: change it when `parse`
 /// must produce different records for the same file. `parse` returns nothing for a damaged file.
 ///
-/// An agent only appends, so a file with fewer messages than the index holds is a gap.
+/// An agent only appends, so a file with fewer messages than the index holds is a gap. Only a new
+/// `reader` may find fewer, and only in the file that the last one read.
 fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: str, file: Transcript, parse: [u8] -> Option<(store.Session, Vec<store.Message>)>) -> Settled needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
-    let cursor = "$reader ${file.len} ${file.modified} ${file.path}\n"
+    let state = " ${file.len} ${file.modified} ${file.path}\n"
+    let cursor = "$reader$state"
     let before = s.checkpoint(source_id, file.id)? ?? ""
     if before.starts_with(cursor) {
         scan.unchanged += 1
@@ -26,7 +28,7 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
         scan.gap(file.id, .Malformed)
         return .Yes
     }
-    let held = if before.starts_with("$reader ") { last_part(before, "\n") } else { "0" }
+    let held = if before.contains(state) { "0" } else { last_part(before, "\n") }
     if messages.len() < (std.text.parse_u64(held) ?? 0) {
         scan.gap(file.id, .Shrunk)
         return .Yes
