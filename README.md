@@ -28,6 +28,13 @@ brew install uinaf/tap/recall
 It runs on macOS 15 with Apple silicon, and on Linux with glibc 2.34. Without
 Homebrew, take an archive from the [latest release].
 
+The macOS binary is signed and notarized. To check that this repository built
+an archive, on any system:
+
+```sh
+gh attestation verify recall-VERSION-linux-x64.tar.gz --repo uinaf/recall
+```
+
 ## Use
 
 Index your history once, then teach your agent to look things up:

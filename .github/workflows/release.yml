@@ -72,10 +72,52 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  sign:
+    name: Sign for macOS
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.outputs.version != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    env:
+      ARCHIVE: recall-${{ needs.plan.outputs.version }}-macos-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos-26
+          path: unsigned
+      - run: mkdir signed && tar -xzf "unsigned/$ARCHIVE.tar.gz" -C signed
+      - uses: uinaf/.github/.github/actions/sign-macos@a115c434586b7293d382aa660db51f2fc5d9c889 # v4.2.1
+        with:
+          path: signed/${{ env.ARCHIVE }}/recall
+          identifier: dev.uinaf.recall
+          certificate-p12-base64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
+          certificate-password: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          notary-key-p8-base64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          notary-key-id: ${{ vars.APPLE_NOTARY_API_KEY_ID }}
+          notary-issuer-id: ${{ vars.APPLE_NOTARY_API_ISSUER_ID }}
+      - run: packaging/archive.sh "signed/$ARCHIVE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-macos-26
+          path: signed/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   trial:
     name: Install on ${{ matrix.runner }}
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [plan, build, sign]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.sign.result == 'success' || needs.sign.result == 'skipped' && needs.plan.outputs.version == '')
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
@@ -92,16 +134,48 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-${{ matrix.runner }}
+          name: ${{ matrix.runner == 'macos-26' && needs.plan.outputs.version != '' && 'signed' || 'release' }}-${{ matrix.runner }}
           path: release
       - run: packaging/trial.sh release/*.tar.gz
+        env:
+          TEAM_ID: ${{ needs.plan.outputs.version != '' && '54QY62678F' || '' }}
 
-  publish:
+  attest:
     needs: [plan, trial]
     if: ${{ !cancelled() && needs.trial.result == 'success' && needs.plan.outputs.version != '' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-ubuntu-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-macos-26
+          path: release
+      - run: packaging/collect.sh "$VERSION" release
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
+
+  publish:
+    needs: [plan, attest]
+    if: ${{ !cancelled() && needs.attest.result == 'success' }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
+      attestations: read
       contents: write
     outputs:
       published: ${{ steps.check.outputs.published }}
@@ -112,8 +186,22 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: release-ubuntu-*
           path: release
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-macos-26
+          path: release
+      - name: Check the attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for archive in release/*.tar.gz; do
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+          done
       - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
         with:
           semantic_version: 26.0.3
@@ -142,11 +230,18 @@ jobs:
           cd published
           test "$(ls ./*.tar.gz | wc -l)" -eq 3
           sha256sum -c SHA256SUMS
+          cmp SHA256SUMS ../release/SHA256SUMS
           echo published=true >>"$GITHUB_OUTPUT"
+      - name: Explain how to recover
+        if: failure()
+        env:
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          echo "::error::Rerun the failed jobs. If $TAG has a tag but no published release, delete its draft and push a fix, which releases the next version."
 
   homebrew:
     needs: [plan, publish]
-    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true' }}
     runs-on: macos-26
     timeout-minutes: 15
     environment:

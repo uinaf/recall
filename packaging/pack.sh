@@ -14,5 +14,4 @@ name=recall-$version-$target
 mkdir -p "$out/$name"
 cp "$bin" "$out/$name/recall"
 cp README.md LICENSE packaging/NOTICE "$out/$name/"
-(cd "$out" && COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name" && rm -r "$name" && openssl dgst -sha256 -r "$name.tar.gz" | sed 's/ \*/  /' >"$name.tar.gz.sha256")
-echo "$out/$name.tar.gz"
+packaging/archive.sh "$out/$name"

@@ -11,7 +11,17 @@ tar -xzf "$archive" -C "$dir"
 bin=$dir/$(basename "$archive" .tar.gz)/recall
 
 case "$(uname -s)" in
-  Darwin) offline() { sandbox-exec -p '(version 1)(allow default)(deny network*)' "$@"; } ;;
+  Darwin)
+    if [ -n "${TEAM_ID:-}" ]; then
+      tries=0
+      until codesign --verify --strict -vv --check-notarization -R "=identifier \"dev.uinaf.recall\" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$TEAM_ID\" and notarized" "$bin"; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 6 ] || exit 1
+        sleep 10
+      done
+    fi
+    offline() { sandbox-exec -p '(version 1)(allow default)(deny network*)' "$@"; }
+    ;;
   *) offline() { sudo unshare --net -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups "$@"; } ;;
 esac
 if offline curl -s --max-time 5 https://github.com >/dev/null 2>&1; then
