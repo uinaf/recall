@@ -148,7 +148,7 @@ test "readers see one whole generation while a writer works" {
 
 test "restores the shared archive byte for byte" {
     provide { sqlite.Native, std.sys.Host } {
-        let archive = std.sys.Fs.read_text("fixtures/common/archive-v1.jsonl")?
+        let archive = std.sys.Fs.read_text("fixtures/common/archive-v2.jsonl")?
         in_temp("restore") { path => with_store(path) { mut s =>
             s.update() { mut s =>
                 for line in archive.lines() {
@@ -163,6 +163,63 @@ test "restores the shared archive byte for byte" {
             checker.finish()?
             assert out == archive
         }? }?
+    }
+}
+
+fn homes(mut s: Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<str> = []
+    for row in s.db.query("SELECT native_id || ' ' || coalesce(repository || ' ' || evidence, '-') FROM sessions ORDER BY native_id", [])? { out.push(text(row[0])?) }
+    out
+}
+
+test "a surer repository replaces a guess, and never the other way round" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("repository") { path => with_store(path) { mut s =>
+            s.update() { mut s =>
+                s.put_source("local-1", "codex", .None)?
+                for id in ["a", "b"] { s.replace_session(session(id, .None), [message(id, 0, "Hi")])? }
+                assert s.unsettled()? == [Place { workspace: "/demo", recorded: [] }]
+                s.put_repository("/demo", .Some("host/guess"), .Inferred)?
+                s.put_recorded("local-1", "a", "host/app")?
+                assert homes(mut s)? == ["a host/app recorded", "b host/guess inferred"]
+                assert s.unsettled()? == [Place { workspace: "/demo", recorded: ["host/app"] }]
+                s.put_repository("/demo", .None, .Inferred)?
+                assert homes(mut s)? == ["a host/app recorded", "b -"]
+                s.put_repository("/demo", .Some("host/seen"), .Inferred)?
+                s.put_repository("/demo", .Some("host/seen"), .Git)?
+                assert homes(mut s)? == ["a host/app recorded", "b host/seen git"]
+                s.db.exec("UPDATE sessions SET repository = NULL, evidence = NULL WHERE native_id = 'b'")?
+                s.put_repository("/demo", .Some("local:/demo/.git"), .Git)?
+                s.put_repository("/demo", .Some("host/later"), .Git)?
+                assert homes(mut s)? == ["a host/app recorded", "b local:/demo/.git git"]
+                assert s.unsettled()? == []
+            }?
+            assert !std.text.join(dump(mut s)?, "").contains("local:")
+            s.update() { mut s => for id in ["a", "b"] { s.append_session(session(id, .None), [])? } }?
+            assert homes(mut s)? == ["a host/app recorded", "b local:/demo/.git git"]
+            s.update() { mut s => for id in ["a", "b"] { s.append_session(Session { workspace: "/moved", ..session(id, .None) }, [])? } }?
+            assert homes(mut s)? == ["a host/app recorded", "b -"]
+        }? }?
+    }
+}
+
+test "an index from the first schema keeps everything" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("upgrade") { path =>
+            run_sql(path, "${MIGRATIONS[0]} PRAGMA application_id = $APPLICATION_ID; PRAGMA user_version = 1")?
+            run_sql(path, """
+INSERT INTO sources VALUES ('local-1', 'codex', NULL);
+INSERT INTO sessions VALUES ('${session("a", .None).id()}', 'local-1', 'a', '/demo', NULL, 'root');
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata)
+VALUES ('${message("1", 0, "").id(session("a", .None))}', '${session("a", .None).id()}', 0, 'user', 'original', 'Kept', 1, '1', 'native', 0, '{}');
+""")?
+            assert open_problem(path)? == .Some(.Missing)
+            with_store(path) { mut s =>
+                assert bodies(mut s)? == ["0 Kept"]
+                assert homes(mut s)? == ["a -"]
+            }?
+            assert open_problem(path)? == .None
+        }?
     }
 }
 
@@ -273,7 +330,7 @@ test "opens only an index that recall owns and understands" {
             run_sql(path, "PRAGMA user_version = -1")?
             assert open_problem(path)? == .Some(.Corrupt)
             assert create_problem(path)? == .Some(.Corrupt)
-            run_sql(path, "PRAGMA user_version = 1; DELETE FROM state")?
+            run_sql(path, "PRAGMA user_version = 2; DELETE FROM state")?
             assert open_problem(path)? == .Some(.Corrupt)
             assert create_problem(path)? == .Some(.Corrupt)
             run_sql("$path.empty", "PRAGMA user_version = 1")?

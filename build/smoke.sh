@@ -284,3 +284,47 @@ for agent in "claude .claude" "codex .agents" "opencode .config/opencode"; do
   expect 6 "$(error conflict)" skill "$agent" --install
   tail -1 "$file" | grep -qx mine
 done
+
+# recall reads Git's files itself, so real Git says what the answers must be
+git=$home/git
+mkdir "$git"
+g() { env -i HOME="$git" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 git -c user.name=a -c user.email=a@b -c init.defaultBranch=main -c protocol.file.allow=always "$@" >/dev/null 2>&1; }
+g init "$git/main"
+g -C "$git/main" commit --allow-empty -m a
+g -C "$git/main" remote add upstream https://git.example/up/app
+g -C "$git/main" remote add origin git@git.example:demo/app.git
+g -C "$git/main" worktree add "$git/linked"
+g -C "$git/main" worktree add "$git/main/.claude/worktrees/gone"
+g clone "$git/main" "$git/copy"
+g init --separate-git-dir "$git/apart.git" "$git/apart"
+g -C "$git/apart" remote add only https://me:pw@git.example:8443/demo/apart
+g -C "$git/main" submodule add "$git/copy" "$git/main/part" || g -C "$git/main" submodule add "$git/copy" part
+g -C "$git/main/part" remote set-url origin https://git.example/demo/part
+g init --bare "$git/bare.git"
+g -C "$git/bare.git" remote add origin https://git.example/demo/bare
+g -C "$git/main" push "$git/bare.git" main
+g -C "$git/bare.git" worktree add "$git/from-bare" main
+mkdir -p "$git/main/deep/er" "$git/none"
+number=0
+for folder in main linked main/deep/er main/.claude/worktrees/gone copy apart main/part from-bare none; do
+  number=$((number + 1))
+  thread "$number" "$git/$folder" '"cli"' <<'END'
+user Where does this belong?
+END
+  url=$(env -i HOME="$git" PATH="$PATH" git -C "$git/$folder" remote get-url origin 2>/dev/null) || url=
+  [ "$folder" != apart ] || url=https://git.example:8443/demo/apart
+  case $url in
+    git@*) url=git.example/${url#*:} ;;
+    https://*) url=${url#https://} ;;
+    *) url= ;;
+  esac
+  printf '%s %s\n' "$number" "${url%.git}"
+done >"$home/wanted"
+g -C "$git/main" worktree remove "$git/main/.claude/worktrees/gone"
+at() { env -i HOME="$home" RECALL_HOME="$home/placed" "$bin" "$@" 2>/dev/null; }
+at index >/dev/null
+at export "$home/placed-archives" >/dev/null
+sed -n 's/.*"native_id":"00000000-0000-4000-8000-00000000000\([0-9]\)".*"origin":"root"\(.*\)}$/\1 \2/p' "$home/placed-archives/recall-000001.jsonl" |
+  sed 's/,"repository":"\([^"]*\)","evidence":.*/\1/' | sort >"$home/placed-found"
+diff "$home/wanted" "$home/placed-found" >&2 || { echo "recall and Git disagree about a repository" >&2; exit 1; }
+if grep -q 'local:\|me:pw' "$home/placed-archives/recall-000001.jsonl"; then echo "an archive has a local name or a password" >&2; exit 1; fi

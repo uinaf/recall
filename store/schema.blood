@@ -3,7 +3,7 @@ namespace store
 priv const APPLICATION_ID: i64 = 0x7265636c
 
 /// Entry `n` upgrades a database from schema version `n` to `n + 1`. Released entries never change.
-priv const MIGRATIONS: [str; 1] = ["""
+priv const MIGRATIONS: [str; 2] = ["""
 CREATE TABLE state(only INTEGER PRIMARY KEY CHECK (only = 1), generation INTEGER NOT NULL) STRICT;
 INSERT INTO state VALUES (1, 0);
 CREATE TABLE sources(
@@ -30,6 +30,10 @@ CREATE TABLE checkpoints(
   source_id TEXT NOT NULL REFERENCES sources(id), stream TEXT NOT NULL, cursor TEXT NOT NULL,
   PRIMARY KEY (source_id, stream)
 ) STRICT, WITHOUT ROWID;
+""", """
+ALTER TABLE sessions ADD COLUMN repository TEXT;
+ALTER TABLE sessions ADD COLUMN evidence TEXT;
+CREATE INDEX sessions_repository ON sessions(repository);
 """]
 
 priv fn pragma(mut db: sqlite.Db, name: str) -> i64 needs { sqlite.Native } fails { sqlite.Error } {

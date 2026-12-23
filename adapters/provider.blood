@@ -88,3 +88,8 @@ pub fn Provider.fingerprint(p: Provider, root: str, recover: bool) -> str needs 
     }
     "$out${files.len()} $size $newest"
 }
+
+/// The remote of the repository that the agent itself noted, by session. Only Codex notes it.
+pub fn Provider.remotes(p: Provider, root: str) -> Vec<(str, str)> needs { sqlite.Native, std.sys.Fs } {
+    match p { .Codex => codex_remotes(root), .OpenCode | .ClaudeCode | .Antigravity => [] }
+}

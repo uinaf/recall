@@ -25,6 +25,7 @@ pub struct ArchiveError { pub line: u64, pub reason: Reason }
 /// and messages by session and ordinal. Each ID must be the one that its record derives.
 pub struct Checker {
     priv line: u64
+    priv version: u32
     priv rank: u64
     priv last: Key
     priv listed: Vec<str>
@@ -39,6 +40,7 @@ pub struct Checker {
 pub fn Checker.new() -> Checker {
     Checker {
         line: 0,
+        version: 0,
         rank: 0,
         last: key("", 0, ""),
         listed: [],
@@ -101,7 +103,7 @@ priv fn declares_other_version(text: str) -> bool {
     let header = std.json.Cursor.new(std.bytes.of_str(text))
     let kind = header.str_or("type", "") ?? ""
     let version = header.u64_or("v", 0) ?? 0
-    kind == "header" && version != 0 && version != VERSION.to_u64()
+    kind == "header" && version != 0 && version > ARCHIVE_VERSION.to_u64()
 }
 
 priv fn Checker.enter(mut c: Checker, rank: u64, at: Key) fails { ArchiveError } {
@@ -120,9 +122,10 @@ priv fn Checker.enter(mut c: Checker, rank: u64, at: Key) fails { ArchiveError }
 priv fn Checker.accept(mut c: Checker, record: Record, text: str) fails { ArchiveError } {
     match record {
         .Header { v, sources, .. } => {
-            if v != VERSION { fail c.refuse(.UnsupportedVersion) }
+            if v == 0 || v > ARCHIVE_VERSION { fail c.refuse(.UnsupportedVersion) }
             c.enter(HEADER, key("", 0, ""))?
             c.listed = sources.clone()
+            c.version = v
         }
         .Source { id, .. } => {
             c.enter(SOURCE, key(id, 0, ""))?
@@ -130,7 +133,9 @@ priv fn Checker.accept(mut c: Checker, record: Record, text: str) fails { Archiv
             let _ = c.sources.insert(id.clone())
             c.counts.source += 1
         }
-        .Session { id, source_id, native_id, .. } => {
+        .Session { id, source_id, native_id, repository, evidence, .. } => {
+            if repository.is_some() != evidence.is_some() || c.version < 2 && repository.is_some() { fail c.refuse(.Malformed) }
+            if repository is .Some(name) && name.starts_with(LOCAL) { fail c.refuse(.Malformed) }
             c.enter(SESSION, key(id, 0, ""))?
             if !c.sources.contains(source_id) { fail c.refuse(.BrokenReference) }
             if id != derive_id("s", [source_id.clone(), native_id.clone()]) { fail c.refuse(.WrongId) }

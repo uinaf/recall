@@ -59,21 +59,44 @@ pub fn Store.has(mut s: Store, source_id: str, native_id: str, native_key: str) 
     !s.db.query("SELECT 1 FROM messages WHERE id = ?", [.Text(id)])?.is_empty()
 }
 
+/// A folder with conversations whose repository is not certain, and the repositories that agents
+/// recorded for others in the same folder.
+@derive(std.Eq, std.Show)
+pub struct Place { pub workspace: str, pub recorded: Vec<str> }
+
+pub fn Store.unsettled(mut s: Store) -> Vec<Place> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<Place> = []
+    for row in s.db.query("""
+SELECT DISTINCT o.workspace, r.repository FROM
+  (SELECT DISTINCT workspace FROM sessions WHERE workspace != '' AND (evidence IS NULL OR evidence = 'inferred')) o
+  LEFT JOIN sessions r ON r.workspace = o.workspace AND r.evidence = 'recorded' ORDER BY 1, 2
+""", [])? {
+        let workspace = text(row[0])?
+        if out.is_empty() || out[out.len() - 1].workspace != workspace { out.push(Place { workspace, recorded: [] }) }
+        if maybe_text(row[1])? is .Some(name) { out[out.len() - 1].recorded.push(name) }
+    }
+    out
+}
+
 /// Passes the content to `visit` in archive order, without a trailer. Every record comes from the same
-/// generation, even while another process writes. Inside an update that is the uncommitted one.
+/// generation, even while another process writes. Inside an update that is the uncommitted one. A
+/// repository that only this computer can tell apart stays out.
 pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } {
     s.db.exec("SAVEPOINT records")?
     defer { let _ = try s.db.exec("RELEASE records") }
     let sources: Vec<str> = []
     for row in s.db.query("SELECT id FROM sources ORDER BY id", [])? { sources.push(text(row[0])?) }
-    visit(.Header { v: contract.VERSION, generation: committed(mut s.db)?.to_u64(), sources })?
+    visit(.Header { v: contract.ARCHIVE_VERSION, generation: committed(mut s.db)?.to_u64(), sources })?
     s.db.each("SELECT id, provider FROM sources ORDER BY id", []) { move row =>
         visit(.Source { id: text(row[0])?, provider: text(row[1])? })?
     }?
-    s.db.each("SELECT id, source_id, native_id, workspace, parent_id, origin FROM sessions ORDER BY id", []) { move row =>
+    s.db.each("SELECT id, source_id, native_id, workspace, parent_id, origin, repository, evidence FROM sessions ORDER BY id", []) { move row =>
+        let shared = maybe_text(row[6])? is .Some(name) && !name.starts_with(contract.LOCAL)
         visit(.Session {
             id: text(row[0])?, source_id: text(row[1])?, native_id: text(row[2])?, workspace: text(row[3])?,
             parent_id: maybe_text(row[4])?, origin: unwire(row[5])?,
+            repository: if shared { maybe_text(row[6])? } else { .None },
+            evidence: if shared { .Some(unwire(row[7])?) } else { .None },
         })?
     }?
     s.db.each("SELECT id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata FROM messages ORDER BY session_id, ordinal", []) { move row =>

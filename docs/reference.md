@@ -59,6 +59,7 @@ recall index
 - An archive is one checked JSONL file with everything in the index. `recall verify FILE` checks it.
 - Export keeps the newest two archives. It removes an older one only when the newest has every conversation in it with at least as many messages, and never removes a damaged one.
 - Restore only fills a new index.
+- Recall reads archives from older versions. An older Recall refuses an archive from a newer one.
 - A cass archive has shortened and redacted text, so its messages are marked partial. A later `recall index` replaces a session only when the original transcript covers all of it.
 
 ## Where the index lives
