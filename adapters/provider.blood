@@ -51,8 +51,8 @@ pub fn Provider.sessions(p: Provider, root: str) -> Set<str> needs { sqlite.Nati
     out
 }
 
-/// Changes whenever a session below `root` appears, grows, moves away or is rewritten, and when
-/// this version reads it differently.
+/// Changes whenever a session below `root` appears, grows, moves away, is rewritten or gets other
+/// permissions, and when this version reads it differently.
 pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let indexes: Vec<str> = match p {
         .OpenCode => [root.clone()],
@@ -69,7 +69,7 @@ pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } 
         for one in [path.clone(), "$path-wal"] {
             if std.sys.Fs.exists(one)? {
                 let stat = std.sys.Fs.stat(one)?
-                out.push("${stat.len} ${stat.modified.ns}")
+                out.push("${stat.len} ${stat.changed.ns}")
             }
             out.push(";")
         }
@@ -78,7 +78,7 @@ pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } 
     let newest: i64 = 0
     for (_, stat) in files {
         size += stat.len
-        if stat.modified.ns > newest { newest = stat.modified.ns }
+        if stat.changed.ns > newest { newest = stat.changed.ns }
     }
     "$out${files.len()} $size $newest"
 }

@@ -158,7 +158,11 @@ pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqli
 pub fn worth_running(mut s: store.Store, places: [Wanted]) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
     let sources = s.sources()?
     if sources.is_empty() || !covers(sources, places)? { return true }
-    for source in sources { if source.root is .Some(root) && moved_on(source, root)? { return true } }
+    for source in sources {
+        let .Some(root) = source.root else { continue }
+        let moved = moved_on(source, root) catch { std.sys.IoError { .. } => true }
+        if moved { return true }
+    }
     false
 }
 
