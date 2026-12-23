@@ -1,0 +1,13 @@
+namespace sqlite
+
+test "links the pinned SQLite" {
+    provide { Native } { assert version() == "3.55.0" }
+}
+
+test "links SQLite with FTS5 and without extension loading" {
+    provide { Native } {
+        assert has_fts5()
+        assert Native.compile_option_used(c"OMIT_LOAD_EXTENSION") == 1
+        assert Native.compile_option_used(c"NOT_AN_OPTION") == 0
+    }
+}

@@ -1,0 +1,20 @@
+[tools]
+"github:anomalyco/blood" = "0.0.19"
+
+[settings]
+lockfile = true
+
+[tasks.setup]
+description = "Fetch the pinned SQLite source"
+run = "build/fetch-sqlite.sh"
+
+[tasks.verify]
+description = "Check, lint, test and build recall"
+depends = ["setup"]
+run = [
+  "blood check",
+  "blood lint",
+  "blood test",
+  "blood build recall.main -o dist/recall",
+  "build/smoke.sh dist/recall",
+]

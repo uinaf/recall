@@ -1,0 +1,16 @@
+Package {
+    name: "sqlite"
+    caps: []
+    ffi: Ffi {
+        symbols: ["sqlite3_libversion_number", "sqlite3_compileoption_used"]
+        common: Link {
+            c_sources: ["vendor/sqlite3.c"]
+            c_flags: [
+                "-DSQLITE_ENABLE_FTS5",
+                "-DSQLITE_DQS=0",
+                "-DSQLITE_OMIT_LOAD_EXTENSION",
+                "-DSQLITE_THREADSAFE=1",
+            ]
+        }
+    }
+}
