@@ -32,6 +32,11 @@ fn rows(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.E
     out
 }
 
+/// The text of every message of the session `native_id`, by position.
+fn bodies_in(mut s: store.Store, native_id: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    [m.body.clone() for m in s.messages("local-1", native_id)?]
+}
+
 fn ids(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     let out: Vec<str> = []
     s.each_record() { r => if r is .Message { id, .. } { out.push(id.clone()) } }?
@@ -75,6 +80,24 @@ test "keeps the undone turns beside the ones that replace them" {
             assert after.len() == before.len() + 1
             for row in before { assert after.contains(row) }
             assert after.contains("ses_root/root/user/original/Keep it remote?")
+        }?
+    }
+}
+
+test "a session that OpenCode imports again keeps every message once" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            change(source, "INSERT INTO session_message VALUES ('msg_a', 'ses_side', 'assistant', 2, 1000, 1000, '{\"content\":[{\"type\":\"text\",\"text\":\"First pass\"}]}'), ('msg_b', 'ses_side', 'assistant', 3, 2000, 2000, '{\"content\":[{\"type\":\"text\",\"text\":\"Looks good\"}]}'), ('msg_c', 'ses_side', 'user', 4, 3000, 3000, '{\"text\":\"Ship it\"}'), ('msg_d', 'ses_side', 'user', 5, 90000, 90000, '{\"text\":\"Ship it\"}')")?
+            let _ = scan(mut s, source)?
+            change(source, "DELETE FROM session_message WHERE session_id = 'ses_side'; INSERT INTO session_message VALUES ('new_1', 'ses_side', 'user', 1, 900, 4000, '{\"text\":\"demo: Review the store\"}'), ('new_2', 'ses_side', 'assistant', 2, 2500, 4000, '{\"content\":[{\"type\":\"text\",\"text\":\"Looks good\"}]}'), ('new_3', 'ses_side', 'user', 3, 3900, 4000, '{\"text\":\"Ship it\"}'), ('new_4', 'ses_side', 'user', 4, 190000, 190000, '{\"text\":\"Ship it\"}')")?
+            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1 }
+            let side: Vec<str> = ["demo: Review the store", "First pass", "Looks good", "Ship it", "Ship it", "Ship it"]
+            assert bodies_in(mut s, "ses_side")? == side
+            assert scan(mut s, source)? == Scan { unchanged: 2 }
+            change(source, "INSERT INTO session_message VALUES ('new_5', 'ses_side', 'assistant', 5, 200000, 200000, '{\"content\":[{\"type\":\"text\",\"text\":\"Shipped\"}]}')")?
+            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1 }
+            side.push("Shipped")
+            assert bodies_in(mut s, "ses_side")? == side
         }?
     }
 }

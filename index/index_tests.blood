@@ -648,7 +648,7 @@ test "no order of growth, loss, moves, interruptions, recovery and restores lose
 
 /// `held` is every OpenCode message that a run has seen, and a copy from cass spans the minutes 3 to 6
 /// of a Codex thread. The copy stays until Codex has all of it. After that the index follows Codex.
-test "no order of work, deletions and restores loses a message or a cass copy" (seed: u64) {
+test "no order of work, deletions, new imports and restores loses or repeats a message or loses a cass copy" (seed: u64) {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             std.sys.Fs.remove("$codex/sessions/rollout-$THREAD.jsonl")?
@@ -680,8 +680,11 @@ test "no order of work, deletions and restores loses a message or a cass copy" (
                         }
                     } else {
                         let gone = live.try_remove(next(mut state, live.len())) ?? 0
-                        change(opencode, "DELETE FROM session_message WHERE id = 'msg_$gone'")?
+                        change(opencode, "DELETE FROM session_message WHERE time_created = $gone")?
                     }
+                }
+                if next(mut state, 4) == 0 {
+                    change(opencode, "UPDATE session_message SET id = 'again_${step}_' || time_created, seq = (SELECT count(*) FROM session_message o WHERE o.time_created <= session_message.time_created), time_updated = $step")?
                 }
                 if copied {
                     from = next(mut state, 6)
