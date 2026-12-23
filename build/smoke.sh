@@ -24,6 +24,9 @@ find_id() { printf '%s\n' "$1" | run search --workspace "$2" ${3:-} | sed -n 's/
 
 refused_input() { error invalid_input ",\"reason\":\"$1\""; }
 
+# read_as ID THREAD EXCERPT
+read_as() { printf '{"v":1,"id":"%s","session":"00000000-0000-4000-8000-00000000000%s","source":"codex","date":"2026-01-02T10:00:00Z","excerpt":"%s"}' "$1" "$2" "$3"; }
+
 error() { printf '{"v":1,"error":{"code":"%s"%s}}' "$1" "${2:-}"; }
 
 # thread NUMBER FOLDER SOURCE, then lines of "user TEXT" or "agent TEXT"
@@ -46,7 +49,7 @@ expect 0 "recall 0.0.0 (sqlite 3.55.0)" --version
 expect 2 "$(refused_input unknown_command)" --unknown
 grep -q '^usage: ' "$home/stderr" || { echo "a command mistake does not print the usage" >&2; exit 1; }
 expect 2 "$(refused_input unknown_command)"
-for wrong in 'index --all' 'doctor now' 'export' 'verify' 'restore a b' 'search' 'search --reply --workspace /demo' 'search --from 1 --workspace /demo' 'read m1 --reply --before --workspace /demo' 'read m1 --from x --workspace /demo' 'read --workspace /demo' 'read m1' 'read m1 --nope --workspace /demo' 'skill vim'; do
+for wrong in 'index --all' 'doctor now' 'export' 'verify' 'restore a b' 'search' 'search --reply --workspace /demo' 'search --from 1 --workspace /demo' 'read m1 --reply --before --workspace /demo' 'read m1 --reply --replies --workspace /demo' 'read m1 --from x --workspace /demo' 'read --workspace /demo' 'read m1' 'read m1 --nope --workspace /demo' 'skill vim'; do
   echo index | expect 2 "$(refused_input bad_arguments)" $wrong
 done
 usage=$(run --help) || true
@@ -80,41 +83,46 @@ mkdir "$home/real"
 ln -s real "$home/link"
 thread 4 "$home/link/" '"cli"' <<'END'
 user Keep the linked folder
+agent I will look.
+agent It is kept.
 END
 
 run index >"$home/reply"
 grep -q '"index":"current"' "$home/reply" || { cat "$home/reply" "$home/stderr" >&2; exit 1; }
 
 asked=$(find_id 'index local' /demo)
-expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" read "$asked" --workspace /demo
-expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo/ --reply
+expect 0 "$(read_as "$asked" 1 "Keep the index local?")" read "$asked" --workspace /demo
+expect 0 "$(read_as "$asked" 1 "Yes. Use SQLite.")" read "$asked" --workspace /demo/ --reply
 echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\",\"excerpt\":\"Keep the index local?\"}]}" search --workspace /demo
-expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" read "$asked" --workspace /./demo//.
+expect 0 "$(read_as "$asked" 1 "Keep the index local?")" read "$asked" --workspace /./demo//.
 echo 'child' | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 for word in --help -h help; do
   echo "$word" | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 done
 
 [ -n "$(find_id linked "$home//link/.")" ] || { echo "another spelling of a folder finds nothing" >&2; exit 1; }
+linked=$(find_id linked "$home/link")
+expect 0 "$(read_as "$linked" 4 "It is kept." | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --reply
+expect 0 "$(read_as "$linked" 4 'I will look.\n\nIt is kept.' | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --replies
 
 chmod -R a-w "$home/.local"
-expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo --reply
+expect 0 "$(read_as "$asked" 1 "Yes. Use SQLite.")" read "$asked" --workspace /demo --reply
 [ -n "$(find_id 'index local' /demo)" ] || { echo "a read-only folder blocks search" >&2; exit 1; }
 chmod -R u+w "$home/.local"
 
 child=$(find_id child /demo --all)
 [ -n "$child" ]
 expect 3 "$(error unavailable)" read "$child" --workspace /demo
-expect 0 "{\"v\":1,\"id\":\"$child\",\"excerpt\":\"Keep the index local, child\"}" read "$child" --workspace /demo --all
+expect 0 "$(read_as "$child" 2 "Keep the index local, child")" read "$child" --workspace /demo --all
 
 foreign=$(find_id 'index local' /elsewhere)
 [ -n "$foreign" ]
 expect 3 "$(error unavailable)" read "$foreign" --workspace /demo --all --reply
 
 backup=$(find_id backup /demo)
-expect 0 "{\"v\":1,\"id\":\"$backup\",\"excerpt\":\"The password is [hidden].\"}" read "$backup" --workspace /demo --reply
-expect 0 "{\"v\":1,\"id\":\"$backup\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$backup" --workspace /demo --before
-expect 0 "{\"v\":1,\"id\":\"$backup\",\"excerpt\":\"SQLite.\"}" read "$backup" --workspace /demo --before --from 9
+expect 0 "$(read_as "$backup" 1 "The password is [hidden].")" read "$backup" --workspace /demo --reply
+expect 0 "$(read_as "$backup" 1 "Yes. Use SQLite.")" read "$backup" --workspace /demo --before
+expect 0 "$(read_as "$backup" 1 "SQLite.")" read "$backup" --workspace /demo --before --from 9
 expect 3 "$(error no_reply)" read "$asked" --workspace /demo --before
 echo 'backup nowhere' | run search --workspace /demo | grep -q "\"id\":\"$backup\".*\"weak\":true" || { echo "one keyword does not find a weak match" >&2; exit 1; }
 expect 3 "$(error no_reply)" read "$(find_id release /demo)" --workspace /demo --reply
@@ -153,7 +161,7 @@ expect 2 "$(refused_input in_use)" restore "$file" --to "$home/restored"
 expect 2 "$(refused_input not_found)" restore "$home/absent" --to "$home/other"
 [ ! -e "$home/other" ] || { echo "a restore without an archive made a folder" >&2; exit 1; }
 restored() { env -i HOME="$home" RECALL_HOME="$home/restored" "$bin" "$@"; }
-want="{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}"
+want="$(read_as "$asked" 1 "Yes. Use SQLite.")"
 [ "$(restored read "$asked" --workspace /demo --reply)" = "$want" ] || { echo "a restored index lost a reply" >&2; exit 1; }
 [ "$(echo 'index local' | restored search --workspace /demo)" = "$(echo 'index local' | run search --workspace /demo | sed 's/,"snapshot":"[^"]*"//')" ]
 sed 's/Use SQLite/Use sqlite/' "$file" >"$home/changed"

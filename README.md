@@ -9,10 +9,10 @@ $ echo 'index local' | recall search --workspace ~/acme
 {"v":1,"results":[{"id":"m7c1e","session":"5f0d2a","source":"codex","index":1,"date":"2026-01-02T10:00:00Z","excerpt":"Keep the index local?"}]}
 
 $ recall read m7c1e --workspace ~/acme
-{"v":1,"id":"m7c1e","excerpt":"Keep the index local?"}
+{"v":1,"id":"m7c1e","session":"5f0d2a","source":"codex","date":"2026-01-02T10:00:00Z","excerpt":"Keep the index local?"}
 
 $ recall read m7c1e --workspace ~/acme --reply
-{"v":1,"id":"m7c1e","excerpt":"Yes. Use SQLite."}
+{"v":1,"id":"m7c1e","session":"5f0d2a","source":"codex","date":"2026-01-02T10:00:00Z","excerpt":"Yes. Use SQLite."}
 ```
 
 Recall searches the history that OpenCode, Codex, Claude Code and Antigravity
