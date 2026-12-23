@@ -267,6 +267,10 @@ test "finds the rest of the repository in its own group, and nothing else" {
             assert away(search(mut s, demo(false), "index local")?) == ["$other /demo/other"]
             change(mut s, "UPDATE sessions SET repository = 'local:/x', evidence = 'git' WHERE workspace = '/demo/other'", [])?
             assert away(search(mut s, app("/demo"), "index local")?) == ["$other /demo/other"]
+            change(mut s, "UPDATE sessions SET repository = '' WHERE workspace = '/demo/other'", [])?
+            for scope in [app("/demo"), Scope { workspaces: ("/none", "/none") }, Scope { workspaces: ("/none", "/none"), repository: repository.Names { local: .Some("local:/x") } }] {
+                assert missed(mut s, scope, other, .Prompt)? == .Some(.Unavailable)
+            }
             for name in ["a.b/fork", "local:/y"] {
                 change(mut s, "UPDATE sessions SET repository = ? WHERE workspace = '/demo/other'", [.Text(name.clone())])?
                 assert away(search(mut s, app("/demo"), "index local")?) == []

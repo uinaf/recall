@@ -150,6 +150,11 @@ WHERE workspace = ?3 AND (evidence IS NULL OR evidence = 'inferred')
 """, [optional(repository), wire(evidence), .Text(workspace.clone())])?
 }
 
+/// Gives the conversations of a repository that had no remote the name of its remote.
+pub fn Store.rename_repository(mut s: Store, from: str, to: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    write(mut s.db, "UPDATE sessions SET repository = ? WHERE repository = ?", [.Text(to.clone()), .Text(from.clone())])?
+}
+
 /// Inserts one archive record with its original ID. Headers and trailers carry no content.
 pub fn Store.restore(mut s: Store, record: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     match record {

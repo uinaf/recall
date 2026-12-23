@@ -57,13 +57,16 @@ priv const ELSEWHERE: str = "s.repository IN (?4, ?5) AND s.workspace NOT IN (?2
 /// one that is gone, the repository is the one that its conversations agree on.
 priv fn bindings(mut s: store.Store, scope: Scope) -> Vec<sqlite.Value> needs { sqlite.Native } fails { sqlite.Error } {
     let (first, second) = (scope.workspaces.0.clone(), scope.workspaces.1.clone())
-    let names: (str, str) = (scope.repository.remote.clone() ?? "", scope.repository.local.clone() ?? "")
+    let names: (sqlite.Value, sqlite.Value) = (known(scope.repository.remote), known(scope.repository.local))
     if scope.repository.best() is .None {
         let saved = s.ask("SELECT DISTINCT repository FROM sessions WHERE workspace IN (?, ?) AND repository IS NOT NULL", [.Text(first.clone()), .Text(second.clone())])?
-        if saved.len() == 1 && saved[0][0] is .Text(name) { names = (name.clone(), "") }
+        if saved.len() == 1 && saved[0][0] is .Text(name) { names = (known(.Some(name.clone())), .Null) }
     }
-    [.Int(if scope.all { 1 } else { 0 }), .Text(first), .Text(second), .Text(names.0.clone()), .Text(names.1.clone())]
+    [.Int(if scope.all { 1 } else { 0 }), .Text(first), .Text(second), names.0.clone(), names.1.clone()]
 }
+
+/// A missing name is no value, because SQL finds that equal to nothing.
+priv fn known(name: Option<str>) -> sqlite.Value { if name is .Some(n) && !n.is_empty() { .Text(n.clone()) } else { .Null } }
 
 /// The best matches, best first. Ranking sees only the prompts of one group, so the rest of the
 /// repository cannot push out what the folder has, and other repositories cannot influence either.
@@ -76,7 +79,7 @@ pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Found needs { 
         let params = bindings(mut s, scope)?
         gather(mut s, "prompts", "SELECT 1 WHERE 0", HERE, params[..3])?
         out.here = matches(mut s, "prompts", kept, true)?
-        if params[3] == .Text("") && params[4] == .Text("") { return out }
+        if params[3] == .Null && params[4] == .Null { return out }
         let _ = s.ask("CREATE TEMP TABLE near AS SELECT m.time_ms, m.key FROM temp.prompts p JOIN messages m ON m.key = p.rowid", [])?
         let _ = s.ask("CREATE INDEX temp.near_time ON near(time_ms)", [])?
         gather(mut s, "others", COPIED, ELSEWHERE, params)?
