@@ -63,7 +63,7 @@ jobs:
       - run: packaging/stamp.sh "$VERSION"
         env:
           VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
-      - run: mise run verify
+      - run: mise run test ::: probe ::: build
       - run: packaging/pack.sh dist/recall dist/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
