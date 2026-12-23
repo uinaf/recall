@@ -310,6 +310,25 @@ test "an index is private to its owner even in an existing empty file" {
     }
 }
 
+test "a first run waits for another one that is writing" {
+    provide { sqlite.Native, std.sys.Host } {
+        in_temp("first-runs") { path =>
+            let other = sqlite.Db.open(path, .Create)?
+            defer other.close()
+            other.exec("CREATE TABLE t(a); BEGIN IMMEDIATE; INSERT INTO t VALUES (1)")?
+            let db = sqlite.Db.open(path, .ReadWrite)?
+            defer db.close()
+            let waits: u64 = 0
+            keep_log(mut db) { mut _db =>
+                waits += 1
+                if waits == 2 { other.exec("COMMIT")? }
+            }?
+            assert waits == 2
+            assert db.query("PRAGMA journal_mode", [])? == [[.Text("wal")]]
+        }?
+    }
+}
+
 fn next(mut state: u64, bound: u64) -> u64 {
     state = state * 48271 % 2147483647
     state % bound
