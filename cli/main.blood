@@ -344,17 +344,18 @@ priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Clock
         store.Problem.NotRecall => fail refused(.InUse),
         store.Problem.NewerSchema => fail refused(.InUse),
         sqlite.Error { code, .. } => fail Failed { next: .None, ..broke(code, dir) },
+        Failed { code, reason, next, move_away } => fail Failed { code, reason, next, move_away },
         _ => fail Failed { code: .Internal },
     }
     archived(done)
 }
 
-priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal } {
+priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal, Failed } {
     if !std.sys.Fs.exists(path)? { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
     private_folder(dir)?
     let turn = claim(dir)?
     defer std.sys.Fs.close_quiet(move turn)
-    let s = store.Store.create("$dir/index.db")?
+    let s = store.Store.create("$dir/index.db") catch { store.Problem.Corrupt => fail Failed { next: .None, ..damaged(dir) }, _ => ? }
     defer s.close()
     archive.restore(mut s, path)?
 }

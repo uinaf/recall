@@ -94,3 +94,19 @@ test "doctor says how to recover from every kind of damage" {
         }
     }
 }
+
+test "a restore onto a damaged index says what to move" {
+    provide { std.sys.Host, sqlite.Native } {
+        in_folder() { home =>
+            let dir = "$home/index"
+            std.sys.Fs.make_dir_all("$home/.codex/sessions")?
+            assert failure_of(home, ["index"]) == .None
+            let db = sqlite.Db.open("$dir/index.db", .ReadWrite)?
+            let done = try db.exec("DELETE FROM state")
+            db.close()
+            assert done is .Ok(_)
+            let failed = failure_of(home, "restore fixtures/common/archive-v1.jsonl --to $dir".split(" "))
+            assert failed == .Some(Failed { code: .Damaged, move_away: .Some(dir) })
+        }?
+    }
+}
