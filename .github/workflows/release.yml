@@ -103,6 +103,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      published: ${{ steps.check.outputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,6 +126,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Check the published release
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.plan.outputs.version }}
@@ -139,3 +142,65 @@ jobs:
           cd published
           test "$(ls ./*.tar.gz | wc -l)" -eq 3
           sha256sum -c SHA256SUMS
+          echo published=true >>"$GITHUB_OUTPUT"
+
+  homebrew:
+    needs: [plan, publish]
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: uinaf/homebrew-tap
+          path: homebrew-tap
+          ref: main
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+      - name: Write the formula
+        id: formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest" != "v$VERSION" ]; then
+            echo "$latest is newer, so the tap keeps it"
+            exit 0
+          fi
+          gh release download "v$VERSION" --pattern SHA256SUMS --dir release
+          packaging/formula.sh "$VERSION" release/SHA256SUMS >homebrew-tap/Formula/recall.rb
+          git -C homebrew-tap add Formula/recall.rb
+          git -C homebrew-tap diff --cached --quiet || echo changed=true >>"$GITHUB_OUTPUT"
+      - name: Test the formula
+        if: steps.formula.outputs.changed == 'true'
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          tap=$(brew --repository)/Library/Taps/uinaf/homebrew-rehearsal
+          mkdir -p "$tap/Formula"
+          cp homebrew-tap/Formula/recall.rb "$tap/Formula/"
+          brew trust --tap uinaf/rehearsal
+          brew audit --strict --online --formula uinaf/rehearsal/recall
+          brew install uinaf/rehearsal/recall
+          brew test uinaf/rehearsal/recall
+      - name: Push the formula
+        if: steps.formula.outputs.changed == 'true'
+        uses: pgaskin/push-signed-commits@312f771c6b38ac85bb73e8e68ed947fd6e84cba8 # v1.3.0
+        with:
+          path: homebrew-tap
+          repository: uinaf/homebrew-tap
+          branch: main
+          commit-message: "chore(recall): update to v${{ needs.plan.outputs.version }}"
+          app-id: ${{ vars.UINAF_CI_APP_CLIENT_ID }}
+          app-key: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
