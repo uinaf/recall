@@ -1,0 +1,17 @@
+{"type":"header","v":1,"generation":8,"sources":["local-1"]}
+{"type":"source","id":"local-1","provider":"codex","namespace":"laptop"}
+{"type":"session","id":"s267dc97d12a534f2","source_id":"local-1","native_id":"s2","workspace":"/demo","parent_id":null,"origin":"root"}
+{"type":"session","id":"s58cf81e70e706eec","source_id":"local-1","native_id":"s3","workspace":"/demo","parent_id":"s267dc97d12a534f2","origin":"child"}
+{"type":"session","id":"sd59c49a34415907e","source_id":"local-1","native_id":"s1","workspace":"/demo/other","parent_id":null,"origin":"root"}
+{"type":"message","id":"ma5612005b1fe4107","session_id":"s267dc97d12a534f2","ordinal":4,"role":"user","origin":"original","body":"Keep the index local?","time_ms":1767348000000,"metadata":{"type":"user"}}
+{"type":"message","id":"mb276a51666fe6d51","session_id":"s267dc97d12a534f2","ordinal":5,"role":"assistant","origin":"original","body":"Yes. Use SQLite.","time_ms":1767348005000,"metadata":{"tools":[{"name":"read","input":{"path":"README.md"}}]}}
+{"type":"message","id":"m20ad2e2d0ff6c611","session_id":"s267dc97d12a534f2","ordinal":6,"role":"user","origin":"original","body":"Çalışma günlüğü nerede? 🐦‍⬛\n\"Backups\" too.\u0000\u0001\b\f\r\t\u001f\\/<&>  ﻿","time_ms":null,"metadata":{}}
+{"type":"message","id":"ma6a6369f2a244161","session_id":"s58cf81e70e706eec","ordinal":0,"role":"user","origin":"synthetic","body":"Keep the index local?","time_ms":1767348001000,"metadata":{}}
+{"type":"message","id":"m07ec21a07eeec1c9","session_id":"sd59c49a34415907e","ordinal":0,"role":"user","origin":"original","body":"Keep the index local?","time_ms":1767340800000,"metadata":{}}
+{"type":"provenance","message_id":"m07ec21a07eeec1c9","native_key":"m1","kind":"native","partial":false}
+{"type":"provenance","message_id":"m20ad2e2d0ff6c611","native_key":"m9","kind":"native","partial":false}
+{"type":"provenance","message_id":"ma5612005b1fe4107","native_key":"m7","kind":"native","partial":false}
+{"type":"provenance","message_id":"ma6a6369f2a244161","native_key":"m1","kind":"native","partial":false}
+{"type":"provenance","message_id":"mb276a51666fe6d51","native_key":"m8","kind":"native","partial":false}
+{"type":"provenance","message_id":"mb276a51666fe6d51","native_key":"m8-history","kind":"recovered","partial":true}
+{"type":"trailer","counts":{"source":1,"session":3,"message":5,"provenance":6},"sha256":"96262f9f2512d77a20545e0881a07ec0a0cd78a708423af489893f5b3403b398"}

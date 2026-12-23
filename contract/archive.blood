@@ -1,0 +1,166 @@
+namespace contract
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Reason {
+    Malformed,
+    UnsupportedVersion,
+    OutOfOrder,
+    Duplicate,
+    BrokenReference,
+    WrongCount,
+    WrongDigest,
+    Truncated,
+}
+
+/// Why an archive was refused, and the 1-based line that showed it.
+@derive(Copy, std.Eq, std.Show)
+pub struct ArchiveError { pub line: u64, pub reason: Reason }
+
+/// Checks archive records one at a time. Writers and readers share it, so a writer cannot produce
+/// an archive that a reader refuses.
+///
+/// Records arrive as header, sources, sessions, messages, provenance, trailer. Sources and sessions
+/// ascend by ID, messages by session and ordinal, and provenance by message and native key.
+pub struct Checker {
+    priv line: u64
+    priv rank: u64
+    priv last: Key
+    priv listed: Vec<str>
+    priv sources: Set<str>
+    priv sessions: Set<str>
+    priv messages: Map<str, bool>
+    priv unproven: u64
+    priv counts: Counts
+    priv hash: std.crypto.Sha256
+}
+
+pub fn Checker.new() -> Checker {
+    Checker {
+        line: 0,
+        rank: 0,
+        last: key("", 0, ""),
+        listed: [],
+        sources: Set.new(),
+        sessions: Set.new(),
+        messages: Map.new(),
+        unproven: 0,
+        counts: Counts { source: 0, session: 0, message: 0, provenance: 0 },
+        hash: std.crypto.Sha256.new(),
+    }
+}
+
+/// Checks `record` and returns its line, including the line feed.
+pub fn Checker.write(mut c: Checker, record: Record) -> str fails { ArchiveError } {
+    let text = record.encode()
+    if Record.decode(text) is .None { fail c.refuse(.Malformed) }
+    c.accept(record, text)?
+    text.push("\n")
+    text
+}
+
+/// Checks one line, given without its line feed.
+pub fn Checker.read(mut c: Checker, text: str) -> Record fails { ArchiveError } {
+    if c.line == 0 && declares_other_version(text) { fail c.refuse(.UnsupportedVersion) }
+    let .Some(record) = Record.decode(text) else { fail c.refuse(.Malformed) }
+    c.accept(record, text)?
+    record
+}
+
+/// The trailer for everything written so far.
+pub fn Checker.trailer(c: Checker) -> Record {
+    .Trailer { counts: c.counts, sha256: c.digest() }
+}
+
+/// Call after the last line. An archive without its trailer is truncated.
+pub fn Checker.finish(c: Checker) fails { ArchiveError } {
+    if c.rank != TRAILER { fail c.refuse(.Truncated) }
+}
+
+const HEADER: u64 = 1
+const SOURCE: u64 = 2
+const SESSION: u64 = 3
+const MESSAGE: u64 = 4
+const PROVENANCE: u64 = 5
+const TRAILER: u64 = 6
+
+@derive(std.Eq, std.Ord)
+struct Key { first: str, second: u64, third: str }
+
+fn key(first: str, second: u64, third: str) -> Key { Key { first: first.clone(), second, third: third.clone() } }
+
+fn Checker.refuse(c: Checker, reason: Reason) -> ArchiveError { ArchiveError { line: c.line + 1, reason } }
+
+fn Checker.digest(c: Checker) -> str {
+    let hash = c.hash
+    let hex = ""
+    std.enc.push_hex_in(mut hex, hash.finish(), 32, .Lower)
+    hex
+}
+
+fn declares_other_version(text: str) -> bool {
+    let header = std.json.Cursor.new(std.bytes.of_str(text))
+    let kind = header.str_or("type", "") ?? ""
+    let version = header.u64_or("v", 0) ?? 0
+    kind == "header" && version != 0 && version != VERSION.to_u64()
+}
+
+fn Checker.enter(mut c: Checker, rank: u64, at: Key) fails { ArchiveError } {
+    if rank < c.rank || c.rank == TRAILER || (c.rank == 0) != (rank == HEADER) { fail c.refuse(.OutOfOrder) }
+    if rank == c.rank {
+        match at.cmp(c.last) {
+            .Less => fail c.refuse(.OutOfOrder),
+            .Equal => fail c.refuse(.Duplicate),
+            .Greater => {}
+        }
+    }
+    c.rank = rank
+    c.last = at.clone()
+}
+
+fn Checker.accept(mut c: Checker, record: Record, text: str) fails { ArchiveError } {
+    match record {
+        .Header { v, sources, .. } => {
+            if v != VERSION { fail c.refuse(.UnsupportedVersion) }
+            c.enter(HEADER, key("", 0, ""))?
+            c.listed = sources.clone()
+        }
+        .Source { id, .. } => {
+            c.enter(SOURCE, key(id, 0, ""))?
+            if c.listed.get_view(c.counts.source) is .Some(want) && want == id {} else { fail c.refuse(.BrokenReference) }
+            let _ = c.sources.insert(id.clone())
+            c.counts.source += 1
+        }
+        .Session { id, source_id, .. } => {
+            c.enter(SESSION, key(id, 0, ""))?
+            if !c.sources.contains(source_id) { fail c.refuse(.BrokenReference) }
+            let _ = c.sessions.insert(id.clone())
+            c.counts.session += 1
+        }
+        .Message { id, session_id, ordinal, .. } => {
+            c.enter(MESSAGE, key(session_id, ordinal, ""))?
+            if !c.sessions.contains(session_id) { fail c.refuse(.BrokenReference) }
+            if c.messages.contains(id) { fail c.refuse(.Duplicate) }
+            c.messages.insert(id.clone(), false)
+            c.unproven += 1
+            c.counts.message += 1
+        }
+        .Provenance { message_id, native_key, .. } => {
+            c.enter(PROVENANCE, key(message_id, 0, native_key))?
+            let .Some(proven) = c.messages.lookup(message_id) else { fail c.refuse(.BrokenReference) }
+            if !proven {
+                c.messages.insert(message_id.clone(), true)
+                c.unproven -= 1
+            }
+            c.counts.provenance += 1
+        }
+        .Trailer { counts, sha256 } => {
+            c.enter(TRAILER, key("", 0, ""))?
+            if counts != c.counts { fail c.refuse(.WrongCount) }
+            if sha256 != c.digest() { fail c.refuse(.WrongDigest) }
+            if c.counts.source != c.listed.len() || c.unproven > 0 { fail c.refuse(.BrokenReference) }
+        }
+    }
+    c.hash.update(std.bytes.of_str(text))
+    c.hash.update(std.bytes.of_str("\n"))
+    c.line += 1
+}
