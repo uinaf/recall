@@ -23,12 +23,11 @@ pub struct Receipt { pub path: str, pub counts: contract.Counts, pub sha256: str
 const PENDING: str = "pending.jsonl"
 const KEEP: u64 = 2
 const BUFFER: u64 = 1048576
+const MAX_LINE: u64 = 1073741824
 
 /// Adds a checked archive of everything in the index to `dir`, then removes all but the newest two.
 pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
-    let sources = s.sources()?
-    if sources.is_empty() { fail .Incomplete }
-    for source in sources { if !source.complete() { fail .Incomplete } }
+    whole(mut s)?
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
     let lock = private_file("$dir/.lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lock)
@@ -38,7 +37,10 @@ pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, st
     }
     let pending = "$dir/$PENDING"
     if std.sys.Fs.exists(pending)? { std.sys.Fs.remove(pending)? }
-    write(mut s, pending)?
+    s.lookup() { mut s =>
+        whole(mut s)?
+        write(mut s, pending)?
+    }?
     let receipt = verify(pending)?
     let kept = generations(dir)?
     let next = if kept.is_empty() { 1 } else { kept[kept.len() - 1] + 1 }
@@ -48,6 +50,12 @@ pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, st
     kept.push(next)
     for i in 0..kept.len() { if i + KEEP < kept.len() { std.sys.Fs.remove(name(dir, kept[i]))? } }
     receipt
+}
+
+fn whole(mut s: store.Store) needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
+    let sources = s.sources()?
+    if sources.is_empty() { fail .Incomplete }
+    for source in sources { if !source.complete() { fail .Incomplete } }
 }
 
 fn write(mut s: store.Store, path: str) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError } {
@@ -115,7 +123,7 @@ fn content(mut hash: std.crypto.Sha256, r: contract.Record) {
 
 fn each_line(path: str, visit: |contract.Record| -> () fails E) needs { std.sys.Fs } fails { std.sys.IoError, contract.ArchiveError, Refusal, E } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
-    let input = std.io.FdLineReader.new(move fd, path, std.io.Options { max_line_bytes: std.u64.MAX, buffer_bytes: BUFFER })
+    let input = std.io.FdLineReader.new(move fd, path, std.io.Options { max_line_bytes: MAX_LINE, buffer_bytes: BUFFER })
     defer input.close_quiet()
     let checker = contract.Checker.new()
     loop {

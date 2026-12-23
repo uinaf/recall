@@ -39,6 +39,12 @@ layer std.sys.Fs.Dying(move left: std.sync.Atomic<i64>, move dirty: std.sync.Ato
     ..
 }
 
+fn meddle(index: str) needs { sqlite.Native } fails { sqlite.Error } {
+    let db = sqlite.Db.open(index, .ReadWrite)?
+    defer db.close()
+    db.exec("UPDATE state SET generation = generation + 1; UPDATE messages SET body = 'partial'")?
+}
+
 fn step(left: std.sync.Atomic<i64>) fails { std.sys.IoError } {
     if left.fetch_sub(1, .Relaxed) <= 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "stopped" } }
 }
@@ -106,6 +112,23 @@ test "stopping an export anywhere keeps the last archive and the next export wor
             let last = generations(dir)?
             let _ = export(mut s, dir)?
             assert generations(dir)? == [last[last.len() - 1], last[last.len() - 1] + 1]
+        }?
+    }
+}
+
+test "the records come from the state that was found complete" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, dir =>
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+            let bodies = ""
+            s.lookup() { mut s =>
+                whole(mut s)?
+                meddle(dir.replace("archives", "index.db"))?
+                s.each_record() { r => if r is .Message { body, .. } { bodies.push(body) } }?
+            }?
+            assert bodies.contains("Use SQLite")
+            assert !bodies.contains("partial")
+            assert std.sys.Fs.read_text(export(mut s, dir)?.path)?.contains("\"body\":\"partial\"")
         }?
     }
 }
