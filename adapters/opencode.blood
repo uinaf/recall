@@ -22,8 +22,8 @@ ORDER BY m.seq
 
 /// Copies every changed session of the OpenCode database at `path` into the current update of `s`.
 ///
-/// The whole scan reads one snapshot. A session deleted from OpenCode stays in the index.
-/// A deleted message leaves it, but only once OpenCode itself was read.
+/// The whole scan reads one snapshot. What OpenCode deletes stays in the index, such as the messages
+/// that an undo removes.
 priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, Refusal } {
     let db = open_source(path)?
     defer db.close()
@@ -58,17 +58,16 @@ priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan nee
                 _ => ?,
             })
         } else { true }
-        if readable && before.is_empty() {
-            let held = s.held(source_id, native_id)?
-            let keys: Set<str> = Set.new()
-            for m in messages { let _ = keys.insert(m.native_key.clone()) }
-            let whole = !held.native || s.message_keys(source_id, native_id)?.all() { key => keys.contains(key) }
-            if !whole || !covers(session, messages, held) {
-                scan.keep(mut s, session, messages, held)?
-                continue
-            }
+        if !readable {
+            scan.gap(native_id, .Malformed)
+            continue
         }
-        if readable { scan.commit(mut s, session, messages, cursor)? } else { scan.gap(native_id, .Malformed) }
+        let held = s.held(source_id, native_id)?
+        if !held.native && !covers(session, messages, held) {
+            scan.keep(mut s, session, messages, held)?
+            continue
+        }
+        scan.commit(mut s, session, messages, cursor, !held.native)?
     }
     scan
 }

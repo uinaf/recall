@@ -70,8 +70,7 @@ priv fn Contents.add(mut c: Contents, r: contract.Record) {
     }
 }
 
-/// Whether `c` has every conversation of `past`. In the same source, fewer messages mean that the
-/// agent deleted some. In another one, they mean that a part was lost.
+/// Whether `c` has every conversation of `past`, with at least as many messages.
 priv fn Contents.covers(c: Contents, past: Contents) -> bool {
     let most: Map<str, u64> = Map.new()
     for id in c.names.keys() {
@@ -80,7 +79,6 @@ priv fn Contents.covers(c: Contents, past: Contents) -> bool {
         if size >= (most.get_cloned(name) ?? 0) { most.insert(name, size) }
     }
     for id in past.names.keys() {
-        if c.names.contains(id) { continue }
         let .Some(size) = most.get_cloned(past.names.get_cloned(id) ?? "") else { return false }
         if size < (past.sizes.get_cloned(id) ?? 0) { return false }
     }

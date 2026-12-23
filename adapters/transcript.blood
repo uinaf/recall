@@ -35,7 +35,7 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
         if parse(without_damage(bytes)) is .Some((session, messages)) {
             if messages.is_empty() || messages.len() < held.count || !covers(session, messages, held) { return .Yes }
             for m in mut messages { m.partial = true }
-            scan.commit(mut s, session, messages, "")?
+            scan.commit(mut s, session, messages, "", true)?
         }
         return .Yes
     }
@@ -45,7 +45,7 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
     }
     if messages.is_empty() { return .Empty }
     let len = if bytes.len() < file.len { bytes.len() } else { file.len }
-    scan.commit(mut s, session, messages, "$len ${sample(bytes[..len])}$state")?
+    scan.commit(mut s, session, messages, "$len ${sample(bytes[..len])}$state", true)?
     .Yes
 }
 
