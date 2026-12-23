@@ -6,7 +6,7 @@ pub const EXCERPT_CHARS: u64 = 4000
 /// The longest excerpt of one search result, in Unicode scalar values.
 pub const RESULT_CHARS: u64 = 300
 
-/// The most references a search returns.
+/// The most references in each group of a search.
 pub const MAX_RESULTS: u64 = 5
 
 /// The `snapshot` of an index with a source that was never read without gaps.
@@ -23,6 +23,16 @@ pub struct Reference {
     pub index: u64
     pub date: Option<str>
     pub excerpt: str
+    /// Where the conversation ran. Present when that is not the given folder.
+    @std.Json(omit_empty) pub folder: Option<str> = .None
+}
+
+/// Matches from the rest of the repository. `weak` has the same meaning as in [[SearchReply]].
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Elsewhere {
+    pub results: Vec<Reference>
+    @std.Json(omit_empty) pub weak: Option<bool> = .None
 }
 
 /// `snapshot` is present only when results may miss something. It is the time the index can vouch for,
@@ -34,6 +44,8 @@ pub struct SearchReply {
     pub results: Vec<Reference>
     /// Present when no prompt has two of the keywords, so that each result has only one.
     @std.Json(omit_empty) pub weak: Option<bool> = .None
+    /// Present when other folders of the same repository have matches.
+    @std.Json(omit_empty) pub elsewhere: Option<Elsewhere> = .None
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
 }
 

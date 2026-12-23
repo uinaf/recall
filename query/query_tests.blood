@@ -41,7 +41,7 @@ const LAST: str = "m20ad2e2d0ff6c611"
 
 fn ids(found: Found) -> Vec<str> {
     let out: Vec<str> = []
-    for r in found.results { out.push(r.id.clone()) }
+    for r in found.here.results { out.push(r.id.clone()) }
     out
 }
 
@@ -59,7 +59,7 @@ test "answers the worked example" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             let found = search(mut s, demo(false), "index local")?
-            assert std.json.encode(contract.SearchReply { results: found.results }) == std.sys.Fs.read_text("fixtures/common/search.json")?.trim()
+            assert std.json.encode(contract.SearchReply { results: found.here.results }) == std.sys.Fs.read_text("fixtures/common/search.json")?.trim()
             assert read(mut s, demo(false), ASKED, .Prompt)? == Excerpt { text: "Keep the index local?" }
             assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "Yes. Use SQLite." }
         }?
@@ -79,7 +79,7 @@ test "says when a source had only part of a message" {
 test "delegated prompts and other workspaces stay out" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            let all = search(mut s, demo(true), "index local")?.results
+            let all = search(mut s, demo(true), "index local")?.here.results
             assert all.len() == 2
             let child = if all[0].session == "s3" { all[0].clone() } else { all[1].clone() }
             assert child.session == "s3"
@@ -90,7 +90,7 @@ test "delegated prompts and other workspaces stay out" {
                 assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
             }
             let other = Scope { workspaces: ("/demo/other", "/demo/other") }
-            let there = search(mut s, other, "index local")?.results
+            let there = search(mut s, other, "index local")?.here.results
             assert there.len() == 1
             assert missed(mut s, demo(true), there[0].id, .Prompt)? == .Some(.Unavailable)
             assert missed(mut s, other, ASKED, .Reply)? == .Some(.Unavailable)
@@ -147,18 +147,18 @@ test "each result shows the part that matches, without secrets" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             say(mut s, LAST, "${"Filler words. ".repeat(100)}\n\nMove the harbour lights,\nplease. ${"More words. ".repeat(100)}")?
-            let shown = search(mut s, demo(false), "harbour lights")?.results[0].excerpt.clone()
+            let shown = search(mut s, demo(false), "harbour lights")?.here.results[0].excerpt.clone()
             assert shown.contains("Move the harbour lights, please.")
             assert shown.starts_with("…") && shown.ends_with("…") && !cut(shown, 0, contract.RESULT_CHARS).1
             let sizes: [(u64, bool); 2] = [(292, true), (293, false)]
             for (length, whole) in sizes {
                 say(mut s, LAST, "harbour ${"é".repeat(length)}")?
-                let shown = search(mut s, demo(false), "harbour")?.results[0].excerpt.clone()
+                let shown = search(mut s, demo(false), "harbour")?.here.results[0].excerpt.clone()
                 assert !cut(shown, 0, contract.RESULT_CHARS).1 && cut(shown, 0, contract.RESULT_CHARS - 1).1
                 assert shown.ends_with("…") != whole
             }
             say(mut s, LAST, "The harbour password is hunter2")?
-            for terms in ["harbour password", "hunter2"] { assert search(mut s, demo(false), terms)?.results[0].excerpt == "The harbour password is [hidden]" }
+            for terms in ["harbour password", "hunter2"] { assert search(mut s, demo(false), terms)?.here.results[0].excerpt == "The harbour password is [hidden]" }
         }?
     }
 }
@@ -167,10 +167,10 @@ test "one keyword is a weak match when no prompt has two" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             let found = search(mut s, demo(false), "index absent missing")?
-            assert found.weak && ids(found) == [ASKED]
-            assert !search(mut s, demo(false), "index local absent")?.weak
-            assert !search(mut s, demo(false), "index")?.weak
-            assert search(mut s, demo(false), "absent missing")? == Found { results: [] }
+            assert found.here.weak && ids(found) == [ASKED]
+            assert !search(mut s, demo(false), "index local absent")?.here.weak
+            assert !search(mut s, demo(false), "index")?.here.weak
+            assert search(mut s, demo(false), "absent missing")? == Found { here: Matches { results: [] }, elsewhere: Matches { results: [] } }
         }?
     }
 }
@@ -191,12 +191,12 @@ test "any two keywords match, and one keyword matches alone" {
 test "two forms of one keyword are one match" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            assert search(mut s, demo(false), "index indexing absent")?.weak
+            assert search(mut s, demo(false), "index indexing absent")?.here.weak
             assert ids(search(mut s, demo(false), "Index indexes")?) == [ASKED]
             assert ids(search(mut s, demo(false), "indexing local locals")?) == [ASKED]
             assert ids(search(mut s, demo(false), "Ⓐ")?) == []
             say(mut s, LAST, "Günlük")?
-            assert search(mut s, demo(false), "gunluk günlük absent")?.weak
+            assert search(mut s, demo(false), "gunluk günlük absent")?.here.weak
         }?
     }
 }
@@ -237,4 +237,65 @@ test "writes dates in UTC" {
     assert date(1767348000000) == "2026-01-02T10:00:00Z"
     assert date(1767348000999) == "2026-01-02T10:00:00Z"
     assert date(-1) == "1969-12-31T23:59:59Z"
+}
+
+fn app(workspace: str) -> Scope { Scope { workspaces: (workspace.clone(), workspace.clone()), repository: repository.Names { remote: .Some("a.b/app"), local: .Some("local:/x") } } }
+
+fn away(found: Found) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in found.elsewhere.results { out.push("${r.id} ${r.folder ?? "-"}") }
+    out
+}
+
+test "finds the rest of the repository in its own group, and nothing else" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let near = search(mut s, demo(false), "index local")?
+            let there = search(mut s, Scope { workspaces: ("/demo/other", "/demo/other") }, "index local")?
+            let other = there.here.results[0].id.clone()
+            assert near.elsewhere == Matches { results: [] } && there.elsewhere == Matches { results: [] }
+            assert missed(mut s, app("/demo"), other, .Prompt)? == .Some(.Unavailable)
+            change(mut s, "UPDATE sessions SET repository = 'a.b/app', evidence = 'git' WHERE workspace = '/demo/other'", [])?
+            let both = search(mut s, app("/demo"), "index local")?
+            assert both.here == near.here
+            assert away(both) == ["$other /demo/other"]
+            assert missed(mut s, app("/demo"), other, .Prompt)? == .None
+            assert missed(mut s, demo(false), other, .Prompt)? == .Some(.Unavailable)
+            assert away(search(mut s, Scope { workspaces: ("/gone", "/gone") }, "index local")?) == []
+            assert ids(search(mut s, app("/gone"), "index local")?) == [] && away(search(mut s, app("/gone"), "index local")?).len() == 1
+            change(mut s, "UPDATE sessions SET repository = 'a.b/app', evidence = 'recorded' WHERE workspace = '/demo'", [])?
+            assert away(search(mut s, demo(false), "index local")?) == ["$other /demo/other"]
+            change(mut s, "UPDATE sessions SET repository = 'local:/x', evidence = 'git' WHERE workspace = '/demo/other'", [])?
+            assert away(search(mut s, app("/demo"), "index local")?) == ["$other /demo/other"]
+            change(mut s, "UPDATE sessions SET repository = '' WHERE workspace = '/demo/other'", [])?
+            for scope in [app("/demo"), Scope { workspaces: ("/none", "/none") }, Scope { workspaces: ("/none", "/none"), repository: repository.Names { local: .Some("local:/x") } }] {
+                assert missed(mut s, scope, other, .Prompt)? == .Some(.Unavailable)
+            }
+            for name in ["a.b/fork", "local:/y"] {
+                change(mut s, "UPDATE sessions SET repository = ? WHERE workspace = '/demo/other'", [.Text(name.clone())])?
+                assert away(search(mut s, app("/demo"), "index local")?) == []
+                assert missed(mut s, app("/demo"), other, .Prompt)? == .Some(.Unavailable)
+            }
+        }?
+    }
+}
+
+test "a prompt that the folder has itself is not repeated, and weak matches never join strong ones" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let there = search(mut s, Scope { workspaces: ("/demo/other", "/demo/other") }, "index local")?
+            let other = there.here.results[0].id.clone()
+            change(mut s, "UPDATE sessions SET repository = 'a.b/app', evidence = 'git' WHERE workspace = '/demo/other'", [])?
+            say(mut s, other, "Keep the index over there")?
+            assert away(search(mut s, app("/demo"), "index local")?) == []
+            let weak = search(mut s, app("/demo"), "index absent missing")?
+            assert weak.here.weak && weak.elsewhere.weak && away(weak).len() == 1
+            let strong = search(mut s, app("/demo"), "index over there")?
+            assert strong.here.weak && !strong.elsewhere.weak && away(strong).len() == 1
+            change(mut s, "UPDATE messages SET body = (SELECT body FROM messages WHERE id = ?1), time_ms = (SELECT time_ms FROM messages WHERE id = ?1) WHERE id = ?2", [.Text(ASKED), .Text(other.clone())])?
+            assert away(search(mut s, app("/demo"), "index local")?) == []
+            change(mut s, "UPDATE messages SET time_ms = time_ms + 1 WHERE id = ?", [.Text(other)])?
+            assert away(search(mut s, app("/demo"), "index local")?).len() == 1
+        }?
+    }
 }

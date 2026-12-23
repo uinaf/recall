@@ -64,6 +64,13 @@ pub fn Store.has(mut s: Store, source_id: str, native_id: str, native_key: str) 
 @derive(std.Eq, std.Show)
 pub struct Place { pub workspace: str, pub recorded: Vec<str> }
 
+/// The repositories without a remote that conversations belong to.
+pub fn Store.local_repositories(mut s: Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<str> = []
+    for row in s.db.query("SELECT DISTINCT repository FROM sessions WHERE repository LIKE '${contract.LOCAL}%' ORDER BY 1", [])? { out.push(text(row[0])?) }
+    out
+}
+
 pub fn Store.unsettled(mut s: Store) -> Vec<Place> needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let out: Vec<Place> = []
     for row in s.db.query("""

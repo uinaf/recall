@@ -70,6 +70,9 @@ priv fn settle(mut s: store.Store, home: str) needs { sqlite.Native, std.sys.Fs 
     }
     s.update() { mut s =>
         for (source, session, name) in recorded { s.put_recorded(source, session, name)? }
+        for local in s.local_repositories()? {
+            if repository.remote_since(local) is .Some(name) { s.rename_repository(local, name)? }
+        }
         for place in s.unsettled()? {
             if judge(place, home) is .Some((name, evidence)) { s.put_repository(place.workspace, name, evidence)? }
         }

@@ -31,6 +31,13 @@ pub fn around(folder: str, home: str) -> Names needs { std.sys.Fs } {
     }
 }
 
+/// The remote that a repository has by now, when `local` is its name from the time without one.
+pub fn remote_since(local: str) -> Option<str> needs { std.sys.Fs } {
+    if !local.starts_with(contract.LOCAL) { return .None }
+    let .Some(config) = small_text("${local["local:".len()..]}/config") else { return .None }
+    remote_in(config)
+}
+
 priv fn names_at(root: str) -> Names needs { std.sys.Fs } {
     let git = "$root/.git"
     if !is_kind(git, .Dir) {

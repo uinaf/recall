@@ -49,7 +49,8 @@ Now ask it:
 > What did we decide about retries last week?
 
 The agent finds your prompt, reads the reply, and cites the session and date. It
-looks only at conversations that started in the same folder. When the index is
+looks only at conversations in the same repository, including its worktrees and
+other clones. When the index is
 behind, it runs `recall index` again, which takes a second or two.
 
 `recall doctor` shows which agents the index covers, and `recall --help` lists
@@ -76,7 +77,7 @@ Coming from cass? `recall restore` also reads what `cass archive export` wrote.
 
 - Nothing leaves your machine. Recall makes no network calls.
 - Your agents' own files are only read.
-- Replies withhold text that looks like a secret. The index and the archives
+- Replies hide text that looks like a secret. The index and the archives
   still hold it as plain text that only your user can read, so encrypt an archive
   before you move it.
 

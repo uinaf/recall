@@ -336,6 +336,23 @@ test "saves the repository from the surest evidence, and keeps it when the folde
     }
 }
 
+test "a repository that gets a remote later takes its conversations along" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            let folder = codex.replace("/codex", "/young")
+            checkout(folder, "")?
+            put(codex, rollout(["First"]).replace("/demo", folder))?
+            let places = [Wanted { provider: .Codex, root: codex.clone() }]
+            let _ = refresh(mut s, places, false)?
+            assert homes(mut s)? == ["1  -"]
+            assert s.local_repositories()? == ["local:$folder/.git"]
+            checkout(folder, "https://github.com/demo/young")?
+            let _ = refresh(mut s, places, false)?
+            assert homes(mut s)? == ["1 github.com/demo/young git"]
+        }?
+    }
+}
+
 test "Git now does not decide for a folder that held another repository" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, _opencode, codex =>
