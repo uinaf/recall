@@ -150,7 +150,8 @@ test "each result shows the part that matches, without secrets" {
             let shown = search(mut s, demo(false), "harbour lights")?.results[0].excerpt.clone()
             assert shown.contains("Move the harbour lights, please.")
             assert shown.starts_with("…") && shown.ends_with("…") && !cut(shown, 0, contract.RESULT_CHARS).1
-            for (length, whole) in [(292, true), (293, false)] {
+            let sizes: [(u64, bool); 2] = [(292, true), (293, false)]
+            for (length, whole) in sizes {
                 say(mut s, LAST, "harbour ${"é".repeat(length)}")?
                 let shown = search(mut s, demo(false), "harbour")?.results[0].excerpt.clone()
                 assert !cut(shown, 0, contract.RESULT_CHARS).1 && cut(shown, 0, contract.RESULT_CHARS - 1).1
