@@ -1,0 +1,64 @@
+# Replies, errors and recovery
+
+Every reply except the skill, help and version text is one JSON object on standard output.
+
+## Replies
+
+| Field | Meaning |
+| --- | --- |
+| `snapshot` | Anything newer than this time may be missing. With `unknown`, anything may be missing. |
+| `withheld` | The text may hold a secret, so Recall does not show it. |
+| `truncated` | The text goes on after 480 characters. |
+| `gaps` | In `recall export`, the number of conversations that Recall could not read. The archive has what the index knew before. |
+
+A reply from the agent can describe a change that never happened. Check the code.
+
+A conversation belongs to the folder where it started, even if the agent changed folder later.
+
+A second `recall index` waits up to 10 minutes for the first one. Lookups never wait and never write.
+
+## Errors
+
+An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","reason":"too_many_keywords"}}`. When a command can help, `next` has it.
+
+| Exit | `code` | Meaning |
+| --- | --- | --- |
+| 0 | none | The command worked, even if it found nothing or withheld the text. |
+| 1 | `internal` | Recall could not do its work. Standard error may say why. |
+| 2 | `invalid_input` | The command or its input is wrong. `reason` says how. |
+| 3 | `unavailable` | No such prompt in this workspace. |
+| 3 | `no_reply` | The prompt has no reply. |
+| 4 | `incomplete_index` | No history has been read yet. |
+| 5 | `invalid_archive` | The archive is damaged, empty or not an archive. |
+| 6 | `conflict` | A skill that recall did not write, or that you edited, is in the way. |
+| 7 | `busy` | Another run still writes. Try again later. |
+| 8 | `damaged` | The index is damaged. |
+
+`reason` is one of `unknown_command`, `bad_arguments`, `bad_workspace`, `bad_home`, `no_keywords`, `too_many_keywords`, `input_too_long`, `not_text`, `not_found` or `in_use`. Only the first two print the usage on standard error.
+
+## Recover a damaged index
+
+Recall never deletes a damaged index. `move_away` in the reply names its folder. Move the whole folder, because the files beside `index.db` can hold history too. Then index again:
+
+```sh
+mv ~/.local/share/recall ~/recall-damaged
+recall index
+```
+
+If some of the original history is gone, restore an archive first, and then index:
+
+```sh
+recall restore ~/recall-archives/recall-000001.jsonl --to ~/.local/share/recall
+recall index
+```
+
+## Archives
+
+- An archive is one checked JSONL file with everything in the index. `recall verify FILE` checks it.
+- Export removes an older archive only when a newer one covers it, and never removes a damaged one.
+- Restore only fills a new index.
+- A cass archive has shortened and redacted text, so its messages are marked partial. A later `recall index` replaces a session only when the original transcript covers all of it.
+
+## Where the index lives
+
+In `RECALL_HOME`, or else in `recall` below `XDG_DATA_HOME`, which is `~/.local/share` by default.
