@@ -280,7 +280,7 @@ priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
 priv fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
     let (code, text): (contract.Code, str) = match why {
         .Incomplete => (.IncompleteIndex, "no history has been read"),
-        .Busy => (.Internal, "another export is running"),
+        .Busy => (.Busy, "another export is running"),
         .InUse => (.InvalidInput, "the destination already holds history"),
         .Empty => (.InvalidArchive, "the archive has no messages"),
     }
