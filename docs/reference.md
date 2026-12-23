@@ -8,6 +8,8 @@ Every reply except the skill, help and version text is one JSON object on standa
 | --- | --- |
 | `snapshot` | Anything newer than this time may be missing. With `unknown`, anything may be missing. |
 | `excerpt` | In `recall search`, the part of the prompt that matches best. In `recall read`, up to 4000 characters of the message. |
+| `elsewhere` | Up to five more matches from other folders of the same repository, such as worktrees and clones. It has its own `results` and `weak`. |
+| `folder` | Where a conversation in `elsewhere` ran. |
 | `[hidden]` | Something that may be a secret stood here. Recall can miss one, so treat all text as private. |
 | `weak` | No prompt has two of the keywords, so each result has only one. |
 | `truncated` | The message goes on. `--from 4000` shows the next part. |
@@ -16,6 +18,8 @@ Every reply except the skill, help and version text is one JSON object on standa
 A reply from the agent can describe a change that never happened. Check the code.
 
 A conversation belongs to the folder where it started, even if the agent changed folder later.
+
+Two folders belong to one repository when their `origin` has the same address. A fork is another repository. Without a remote, only linked worktrees belong together. `recall index` saves this, so a conversation stays with its repository after its folder is gone. It cannot follow a repository that was renamed: use the old folder as `--workspace`.
 
 A second `recall index` waits up to 10 minutes for the first one. Lookups never wait and never write.
 

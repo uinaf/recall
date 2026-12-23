@@ -308,8 +308,8 @@ mkdir -p "$git/main/deep/er" "$git/none"
 number=0
 for folder in main linked main/deep/er main/.claude/worktrees/gone copy apart main/part from-bare none; do
   number=$((number + 1))
-  thread "$number" "$git/$folder" '"cli"' <<'END'
-user Where does this belong?
+  thread "$number" "$git/$folder" '"cli"' <<END
+user Where does this belong, $folder?
 END
   url=$(env -i HOME="$git" PATH="$PATH" git -C "$git/$folder" remote get-url origin 2>/dev/null) || url=
   [ "$folder" != apart ] || url=https://git.example:8443/demo/apart
@@ -328,3 +328,10 @@ sed -n 's/.*"native_id":"00000000-0000-4000-8000-00000000000\([0-9]\)".*"origin"
   sed 's/,"repository":"\([^"]*\)","evidence":.*/\1/' | sort >"$home/placed-found"
 diff "$home/wanted" "$home/placed-found" >&2 || { echo "recall and Git disagree about a repository" >&2; exit 1; }
 if grep -q 'local:\|me:pw' "$home/placed-archives/recall-000001.jsonl"; then echo "an archive has a local name or a password" >&2; exit 1; fi
+lookup() { env -i HOME="$git" RECALL_HOME="$home/placed" "$bin" "$@" 2>/dev/null; }
+echo 'where belong' | lookup search --workspace "$git/linked" >"$home/reply"
+[ "$(grep -o '"session":"[^"]*"' "$home/reply" | sed 's/.*\(.\)"/\1/' | tr -d '\n' | cut -c1)" = 2 ] || { echo "the folder itself does not come first" >&2; exit 1; }
+[ "$(grep -o '"folder":"[^"]*"' "$home/reply" | wc -l | tr -d ' ')" = 3 ] || { echo "a search does not find the rest of the repository" >&2; cat "$home/reply" >&2; exit 1; }
+gone=$(tr '{' '\n' <"$home/reply" | sed -n 's/^"id":"\([^"]*\)".*worktrees\/gone".*/\1/p')
+lookup read "$gone" --workspace "$git/linked" | grep -q 'Where does this belong' || { echo "a deleted worktree cannot be read" >&2; exit 1; }
+[ "$(lookup read "$gone" --workspace "$git/main/part")" = "$(error unavailable)" ] || { echo "another repository can be read" >&2; exit 1; }

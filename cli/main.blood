@@ -14,7 +14,8 @@ usage: recall search --workspace DIR [--all] < keywords
        recall help
        recall --version
 
-DIR is an absolute path. Search reads 1 to 12 keywords from standard input.
+DIR is an absolute path. Search reads 1 to 12 keywords from standard input. It also finds
+conversations from other folders of the same Git repository, and lists them as `elsewhere`.
 Read shows the prompt, with --reply what the agent answered, or with --before what the agent said
 before it. --from skips the first N characters of a long message.
 --all includes prompts that no person typed. --recover also reads Codex
@@ -144,19 +145,20 @@ priv fn parse(args: [str]) -> Request fails { Failed } {
     out
 }
 
-priv fn within(request: Request) -> query.Scope needs { std.sys.Fs } fails { Failed } {
+priv fn within(request: Request) -> query.Scope needs { std.sys.Env, std.sys.Fs } fails { Failed } {
     if request.workspace is .None { fail wrong(.BadArguments) }
     scope_of(request) catch { Failed { .. } => fail wrong(.BadWorkspace) }
 }
 
 /// Agents record the folder as they saw it, so both the given and the resolved path count.
-priv fn scope_of(request: Request) -> query.Scope needs { std.sys.Fs } fails { Failed } {
+priv fn scope_of(request: Request) -> query.Scope needs { std.sys.Env, std.sys.Fs } fails { Failed } {
     let .Some(given) = request.workspace else { fail Failed { code: .InvalidInput } }
     if !given.starts_with("/") || given.contains("\0") || given.split("/").contains("..") { fail Failed { code: .InvalidInput } }
     let path = adapters.folder(given)
     let resolved = std.sys.Fs.resolve(path) ?? path.clone()
     if resolved == "/" { fail Failed { code: .InvalidInput } }
-    query.Scope { workspaces: (path, resolved), all: request.all }
+    let repository = repository.around(resolved, std.sys.Env.var("HOME") ?? "/")
+    query.Scope { workspaces: (path, resolved), repository, all: request.all }
 }
 
 priv const MAX_INPUT: u64 = 4096
@@ -449,7 +451,11 @@ priv fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native,
         sqlite.Error { code, .. } => fail broke(code, dir),
         _ => fail damaged(dir),
     }
-    std.json.encode(contract.SearchReply { results: found.results, weak: if found.weak { .Some(true) } else { .None }, snapshot: at })
+    let elsewhere = contract.Elsewhere { results: found.elsewhere.results, weak: if found.elsewhere.weak { .Some(true) } else { .None } }
+    std.json.encode(contract.SearchReply {
+        results: found.here.results, weak: if found.here.weak { .Some(true) } else { .None },
+        elsewhere: if elsewhere.results.is_empty() { .None } else { .Some(elsewhere) }, snapshot: at,
+    })
 }
 
 priv fn read(within: query.Scope, id: str, part: query.Part, from: u64) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
