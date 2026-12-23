@@ -531,6 +531,82 @@ test "no order of growth, loss, moves, interruptions, recovery and restores lose
     }
 }
 
+/// A restored OpenCode session holds `held`, and a copy from cass spans the minutes 3 to 6 of a Codex
+/// thread. Each stays until its agent has all of it. After that the index follows the agent.
+test "no order of work, deletions and restores loses a restored session or a cass copy" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            std.sys.Fs.remove("$codex/sessions/rollout-$THREAD.jsonl")?
+            change(opencode, "DELETE FROM session_message; DELETE FROM session_v2 WHERE id = 'ses_root'")?
+            let copy: Vec<store.Message> = []
+            for minute in 3u64..7 {
+                copy.push(store.Message {
+                    native_key: "line-$minute", ordinal: minute, role: .User, origin: .Original, body: "copy $minute", time_ms: .Some(minute.to_i64() * 60000),
+                    metadata: "{}", kind: .Recovered, partial: true,
+                })
+            }
+            s.update() { mut s =>
+                s.put_source("local-1", "codex", .None)?
+                s.replace_session(store.Session { source_id: "local-1", native_id: THREAD, workspace: "/demo", parent_native_id: .None, origin: .Root }, copy)?
+            }?
+            let state = seed % 2147483646 + 1
+            let live: Vec<u64> = []
+            let held: Vec<u64> = []
+            let restored = false
+            let copied = true
+            let from: u64 = 0
+            let to: u64 = 0
+            for step in 1u64..25 {
+                for _ in 0..next(mut state, 3) {
+                    if live.is_empty() || next(mut state, 3) > 0 {
+                        let one = step * 10 + live.len()
+                        if !live.contains(one) {
+                            change(opencode, "INSERT INTO session_message VALUES ('msg_$one', 'ses_side', 'user', $one, $one, $one, '{\"text\":\"open $one\"}')")?
+                            live.push(one)
+                        }
+                    } else {
+                        let gone = live.try_remove(next(mut state, live.len())) ?? 0
+                        change(opencode, "DELETE FROM session_message WHERE id = 'msg_$gone'")?
+                    }
+                }
+                if copied {
+                    from = next(mut state, 6)
+                    to = from + next(mut state, 5)
+                } else { to += next(mut state, 2) }
+                let asked: Vec<str> = []
+                for minute in from..to + 1 { asked.push("live $minute") }
+                let text = rollout(asked)
+                for i in 0..asked.len() {
+                    let minute = from + i
+                    text = text.replace("\"completed_at_ms\":1,\"item\":{\"type\":\"UserMessage\",\"id\":\"i$i\"", "\"completed_at_ms\":${minute * 60000},\"item\":{\"type\":\"UserMessage\",\"id\":\"k$minute\"")
+                }
+                put(codex, text)?
+                if next(mut state, 3) == 0 {
+                    let records: Vec<contract.Record> = []
+                    s.each_record() { r => records.push(r.clone()) }?
+                    let other = store.Store.create("$codex-$step.db")?
+                    defer other.close()
+                    other.update() { mut r => for record in records { r.restore(record)? } }?
+                    std.mem.swap(mut s, mut other)
+                    restored = true
+                }
+                let found = run(mut s, both(opencode, codex))?
+                let short = false
+                if restored { for one in held { if !live.contains(one) { short = true } } }
+                if !short { held = live.clone(); restored = false }
+                if from <= 3 && to >= 6 { copied = false }
+                let want: Vec<str> = []
+                for one in held { want.push("open $one") }
+                if copied { for minute in 3u64..7 { want.push("copy $minute") } } else { for minute in from..to + 1 { want.push("live $minute") } }
+                want.sort()
+                assert bodies(mut s)? == want
+                assert found[0].scan.gaps.len() == if short { 1u64 } else { 0u64 }
+                assert found[1].scan.gaps.len() == if copied { 1u64 } else { 0u64 }
+            }
+        }?
+    }
+}
+
 test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>
