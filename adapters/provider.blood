@@ -51,7 +51,8 @@ pub fn Provider.sessions(p: Provider, root: str) -> Set<str> needs { sqlite.Nati
     out
 }
 
-/// Changes whenever a session below `root` appears, grows, moves away or is rewritten.
+/// Changes whenever a session below `root` appears, grows, moves away or is rewritten, and when
+/// this version reads it differently.
 pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let indexes: Vec<str> = match p {
         .OpenCode => [root.clone()],
@@ -60,7 +61,10 @@ pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } 
         .Antigravity => ["$root/conversation_summaries.db", "$root/history.jsonl"],
     }
     let files = match p { .OpenCode => [], .Codex => codex_files(root), .ClaudeCode => claude_files(root), .Antigravity => antigravity_files(root) }
-    let out = ""
+    let out = match p {
+        .OpenCode => "opencode-$OPENCODE_READER ", .Codex => "$ROLLOUT_READER $HISTORY_READER ", .ClaudeCode => "$CLAUDE_READER ",
+        .Antigravity => "$ANTIGRAVITY_READER ",
+    }
     for path in indexes {
         for one in [path.clone(), "$path-wal"] {
             if std.sys.Fs.exists(one)? {

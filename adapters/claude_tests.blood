@@ -89,6 +89,31 @@ test "keeps text that no person typed out of the user role" {
     }
 }
 
+/// A prompt sent while Claude Code was working. `more` holds extra attachment fields.
+fn queued(key: str, more: str, prompt: str) -> str {
+    "{\"type\":\"attachment\",\"uuid\":\"$key\",\"entrypoint\":\"cli\",\"cwd\":\"/demo\",\"timestamp\":\"2026-01-02T10:00:02.000Z\",\"attachment\":{\"type\":\"queued_command\",$more\"prompt\":$prompt}}\n"
+}
+
+test "keeps prompts that were sent while the agent was working" {
+    let text = "[{\"type\":\"text\",\"text\":\"Also this\"}]"
+    for (line, want) in [
+        (queued("b", "\"origin\":{\"kind\":\"human\"},", quoted("Also this")), "user/original/Also this"),
+        (queued("b", "\"origin\":{\"kind\":\"human\"},", text), "user/original/Also this"),
+        (queued("b", "", text).replace("\"cli\"", "\"opencode\""), "user/unknown/Also this"),
+        (queued("b", "\"origin\":{\"kind\":\"peer\"},\"isMeta\":true,", quoted("Also this")), "system/synthetic/Also this"),
+        (queued("b", "\"origin\":{\"kind\":\"task-notification\"},", quoted("Also this")), "system/synthetic/Also this"),
+    ] {
+        provide { sqlite.Native, std.sys.Host } {
+            with_claude() { mut s, home =>
+                let other = "{\"type\":\"attachment\",\"attachment\":{\"type\":\"date\",\"prompt\":\"No\"}}\n"
+                put("$home/projects/-demo/$FIRST.jsonl", "${typed("a", "Start")}$other$line${told("c", "Done")}")?
+                assert scan_there(mut s, home)? == Scan { changed: 1 }
+                assert lines_of(mut s)? == ["$FIRST/user/original/Start", "$FIRST/$want", "$FIRST/assistant/original/Done"]
+            }?
+        }
+    }
+}
+
 test "keeps tool calls and marks large images" {
     provide { sqlite.Native, std.sys.Host } {
         with_claude() { mut s, home =>
@@ -127,6 +152,9 @@ test "follows growth and moves, and keeps content through damage and cleanup" {
             assert scan_there(mut s, home)? == Scan { changed: 1 }
             let before = s.ask("SELECT id FROM messages ORDER BY ordinal", [])?
             put(path, typed("a", "One"))?
+            assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Shrunk }] }
+            let current = s.checkpoint("local-1", FIRST)? ?? ""
+            s.update() { mut s => s.put_checkpoint("local-1", FIRST, current.replace(CLAUDE_READER, "claude-0"))? }?
             assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Shrunk }] }
             put(path, "${typed("a", "One")}{broken}\n")?
             assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Malformed }] }

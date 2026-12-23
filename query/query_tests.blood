@@ -99,6 +99,8 @@ test "a reply never comes from a later turn" {
             change(mut s, "UPDATE messages SET role = 'assistant' WHERE id = ?", [.Text(LAST)])?
             change(mut s, "UPDATE messages SET role = 'user' WHERE id = ?", [.Text(REPLIED)])?
             assert missed(mut s, demo(false), ASKED, true)? == .Some(.NoReply)
+            change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = ?", [.Text(REPLIED)])?
+            assert missed(mut s, demo(false), ASKED, true)? == .None
         }?
     }
 }
