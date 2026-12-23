@@ -363,3 +363,93 @@ test "a prompt that the folder has itself is not repeated, and weak matches neve
         }?
     }
 }
+
+/// Adds a session of `provider` with one prompt. Its native ID is `name`, and `parent` is the name of another one.
+fn talk(mut s: store.Store, provider: str, name: str, parent: str, body: str, workspace: str = "/demo") needs { sqlite.Native } fails { sqlite.Error } {
+    change(mut s, "INSERT OR IGNORE INTO sources(id, provider) VALUES (?1, ?1)", [.Text(provider.clone())])?
+    change(mut s, """
+INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin, repository, evidence)
+VALUES (?1 || '/' || ?2, ?1, ?2, ?4, ?1 || '/' || nullif(?3, ''), CASE ?3 WHEN '' THEN 'root' ELSE 'child' END, 'a.b/app', 'git')
+""", [.Text(provider.clone()), .Text(name.clone()), .Text(parent.clone()), .Text(workspace.clone())])?
+    change(mut s, """
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata)
+VALUES (?1 || '/' || ?2, ?1 || '/' || ?2, 0, 'user', 'original', ?3, 1767348000000, 'k', 'native', 0, '{}')
+""", [.Text(provider.clone()), .Text(name.clone()), .Text(body.clone())])?
+}
+
+/// The prompts about a harbour that `callers` find, in the folder and then in the rest of the repository.
+fn harbour(mut s: store.Store, callers: [(str, str)], all: bool = false) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    let found = search(mut s, Scope { callers: callers.to_vec(), all, ..app("/demo") }, "harbour")?
+    let out = ids(found)
+    for r in found.elsewhere.results { out.push(r.id.clone()) }
+    out
+}
+
+test "the caller's own conversation leaves its place to the next best" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            for i in 0..7 { talk(mut s, "codex", "t$i", "", "harbour${" filler".repeat(i)}")? }
+            talk(mut s, "codex", "far", "", "harbour far", "/demo/linked")?
+            assert harbour(mut s, [])? == ["codex/t0", "codex/t1", "codex/t2", "codex/t3", "codex/t4", "codex/far"]
+            assert harbour(mut s, [("codex", "t1")])? == ["codex/t0", "codex/t2", "codex/t3", "codex/t4", "codex/t5", "codex/far"]
+            assert harbour(mut s, [("codex", "far")])? == ["codex/t0", "codex/t1", "codex/t2", "codex/t3", "codex/t4"]
+        }?
+    }
+}
+
+test "a caller counts only for its own provider, and nested callers all count" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            for provider in ["antigravity", "claude_code", "codex", "opencode"] { talk(mut s, provider, "same", "", "harbour of $provider")? }
+            let everyone = harbour(mut s, [])?
+            assert everyone.len() == 4
+            for provider in ["antigravity", "claude_code", "codex", "opencode"] {
+                assert harbour(mut s, [(provider.clone(), "same")])? == [id.clone() for id in everyone if id != "$provider/same"]
+            }
+            assert harbour(mut s, [("codex", "same"), ("opencode", "same")])?.len() == 2
+            for unknown in ["", "nobody", "SAME", "same ", "' OR 1 --", "%", "é"] { assert harbour(mut s, [("codex", unknown.clone())])? == everyone }
+        }?
+    }
+}
+
+test "a subagent leaves out its whole conversation, and a copy of that conversation stays" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            talk(mut s, "codex", "a-root", "", "harbour")?
+            talk(mut s, "codex", "child", "a-root", "harbour one")?
+            talk(mut s, "codex", "grandchild", "child", "harbour one two")?
+            talk(mut s, "codex", "sibling", "a-root", "harbour one two three")?
+            talk(mut s, "codex", "orphan", "gone", "harbour one two three four")?
+            talk(mut s, "codex", "fork", "", "harbour")?
+            assert harbour(mut s, [])? == ["codex/a-root"]
+            for name in ["a-root", "child", "grandchild", "sibling"] {
+                assert harbour(mut s, [("codex", name.clone())])? == ["codex/fork"]
+                assert harbour(mut s, [("codex", name.clone())], true)? == ["codex/fork", "codex/orphan"]
+            }
+            assert harbour(mut s, [("codex", "fork")])? == ["codex/a-root"]
+            assert harbour(mut s, [("codex", "orphan")], true)?.len() == 4
+        }?
+    }
+}
+
+test "parents that form a circle end the walk" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            talk(mut s, "codex", "a", "b", "harbour")?
+            talk(mut s, "codex", "b", "a", "harbour one")?
+            talk(mut s, "codex", "self", "self", "harbour one two")?
+            assert harbour(mut s, [("codex", "a")], true)? == ["codex/self"]
+            assert harbour(mut s, [("codex", "self")], true)? == ["codex/a", "codex/b"]
+        }?
+    }
+}
+
+test "a caller can still read its own conversation" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let scope = Scope { callers: [("codex", "s2")], ..demo(false) }
+            assert ids(search(mut s, scope, "index local")?) == []
+            assert read(mut s, scope, ASKED, .Prompt)?.excerpt == Excerpt { text: "Keep the index local?" }
+        }?
+    }
+}
