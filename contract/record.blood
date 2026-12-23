@@ -1,0 +1,78 @@
+/// Version 1 of the formats recall exchanges with agents, adapters and archives.
+namespace contract
+
+pub const VERSION: u32 = 1
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum SessionOrigin { Root, Child, Unknown }
+
+/// Whether a person wrote a message. Adapters mark injected text `Synthetic`.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum MessageOrigin { Original, Synthetic, Unknown }
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Role { User, Assistant, System, Tool }
+
+/// `Native` came from the provider's own live record. `Recovered` came from a fallback reader.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ProvenanceKind { Native, Recovered }
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Counts { pub source: u64, pub session: u64, pub message: u64, pub provenance: u64 }
+
+/// One archive line. Local roots, cursors and row numbers never appear in an archive.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Record {
+    Header { v: u32, generation: u64, sources: Vec<str> },
+    Source { id: str, provider: str, r#namespace: str },
+    Session {
+        id: str,
+        source_id: str,
+        native_id: str,
+        workspace: str,
+        parent_id: Option<str>,
+        origin: SessionOrigin,
+    },
+    Message {
+        id: str,
+        session_id: str,
+        ordinal: u64,
+        role: Role,
+        origin: MessageOrigin,
+        body: str,
+        time_ms: Option<i64>,
+        @std.Json(raw) metadata: str,
+    },
+    Provenance { message_id: str, native_key: str, kind: ProvenanceKind, partial: bool },
+    Trailer { counts: Counts, sha256: str },
+}
+
+/// The record in `line`, or `None` unless `line` is exactly what [[Record.encode]] writes.
+/// Metadata is copied through unchanged, so it must be a JSON object without raw line breaks.
+pub fn Record.decode(line: str) -> Option<Record> {
+    if line.contains("\n") || line.contains("\r") { return .None }
+    let record = std.json.decode<Record>(line) catch { std.json.Bad { .. } => return .None }
+    if record.encode() != line { return .None }
+    if record is .Message { metadata, .. } && !metadata.starts_with("{") { return .None }
+    .Some(record)
+}
+
+pub fn Record.encode(r: Record) -> str { std.json.encode(r) }
+
+/// A public ID: `prefix` and 64 bits of SHA-256 over the length-prefixed `parts`.
+pub fn derive_id(prefix: str, parts: [str]) -> str {
+    let hash = std.crypto.Sha256.new()
+    for part in parts {
+        hash.update(std.bytes.of_str("${part.len()}:"))
+        hash.update(std.bytes.of_str(part))
+    }
+    let id = prefix.clone()
+    std.enc.push_hex_in(mut id, hash.finish(), 8, .Lower)
+    id
+}

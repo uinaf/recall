@@ -1,0 +1,64 @@
+namespace contract
+
+/// The longest excerpt a read returns, in Unicode scalar values.
+pub const EXCERPT_CHARS: u64 = 480
+
+/// The most references a search returns.
+pub const MAX_RESULTS: u64 = 5
+
+/// A citation. `session` is the provider's own ID and `index` the message's position in it.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Reference {
+    pub id: str
+    pub session: str
+    pub source: str
+    pub index: u64
+    pub date: Option<str>
+}
+
+/// `snapshot` is when the index was last complete, present only if a source has changed since.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SearchReply {
+    pub v: u32 = VERSION
+    pub results: Vec<Reference>
+    @std.Json(omit_empty) pub snapshot: Option<str> = .None
+}
+
+/// Exactly one of `excerpt` and `withheld` is present.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ReadReply {
+    pub v: u32 = VERSION
+    pub id: str
+    @std.Json(omit_empty) pub excerpt: Option<str> = .None
+    @std.Json(omit_empty) pub truncated: Option<bool> = .None
+    @std.Json(omit_empty) pub withheld: Option<bool> = .None
+    @std.Json(omit_empty) pub snapshot: Option<str> = .None
+}
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Code { Internal, InvalidInput, Unavailable, NoReply, IncompleteIndex }
+
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Problem {
+    pub code: Code
+    @std.Json(omit_empty) pub next: Option<str> = .None
+}
+
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ErrorReply { pub v: u32 = VERSION, pub error: Problem }
+
+/// The process exit status for `code`. Success, an empty search and a withheld excerpt exit 0.
+pub fn Code.exit(code: Code) -> u8 {
+    match code {
+        .Internal => 1,
+        .InvalidInput => 2,
+        .Unavailable | .NoReply => 3,
+        .IncompleteIndex => 4,
+    }
+}
