@@ -49,15 +49,21 @@ pub struct SearchReply {
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
 }
 
+/// `session`, `source` and `date` are those of the prompt `id`, as in its [[Reference]].
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct ReadReply {
     pub v: u32 = VERSION
     pub id: str
+    pub session: str
+    pub source: str
+    pub date: Option<str>
     pub excerpt: str
-    /// Present when the message goes on after this excerpt.
+    /// How many messages the agent wrote in this turn. Present when that is more than one.
+    @std.Json(omit_empty) pub replies: Option<u64> = .None
+    /// Present when the text goes on after this excerpt.
     @std.Json(omit_empty) pub truncated: Option<bool> = .None
-    /// Present when the source had already shortened or redacted this message.
+    /// Present when the source did not have this text in full.
     @std.Json(omit_empty) pub partial: Option<bool> = .None
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
 }

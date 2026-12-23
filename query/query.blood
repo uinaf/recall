@@ -27,13 +27,20 @@ pub enum Part {
     Prompt,
     /// The last thing the agent said before the next prompt.
     Reply,
+    /// Everything the agent said before the next prompt, in order.
+    Replies,
     /// The last thing the agent said before this prompt.
     Before,
 }
 
-/// `partial` tells that the source had already shortened or redacted the message.
+/// `partial` tells that the source did not have the message in full. `replies` counts what the agent
+/// said in the turn, when that is more than one message.
 @derive(std.Eq, std.Show)
-pub struct Excerpt { pub text: str, pub truncated: bool = false, pub partial: bool = false }
+pub struct Excerpt { pub text: str, pub truncated: bool = false, pub partial: bool = false, pub replies: Option<u64> = .None }
+
+/// An excerpt, and the session, source and date of the prompt that it belongs to.
+@derive(std.Eq, std.Show)
+pub struct Passage { pub session: str, pub source: str, pub date: Option<str>, pub excerpt: Excerpt }
 
 @derive(std.Eq, std.Show)
 pub struct Matches {
@@ -131,7 +138,7 @@ WHERE $table MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
         out.push(contract.Reference {
             id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
             index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
-            date: match row[4] { .Int(ms) => .Some(date(ms)), _ => .None },
+            date: moment(row[4]),
             excerpt: passage(mut s, masked(text(row[5])?), expression)?,
         })
     }
@@ -172,16 +179,16 @@ priv fn cut(text: str, from: u64, limit: u64) -> (str, bool) {
     (out, false)
 }
 
-/// One message of the turn that the prompt `id` starts, without its first `from` characters. A prompt
+/// One part of the turn that the prompt `id` starts, without its first `from` characters. A prompt
 /// that was queued while the assistant worked belongs to the same turn, and a command starts another one.
-pub fn read(mut s: store.Store, scope: Scope, id: str, part: Part = .Prompt, from: u64 = 0) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+pub fn read(mut s: store.Store, scope: Scope, id: str, part: Part = .Prompt, from: u64 = 0) -> Passage needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     s.lookup() { mut s => turn(mut s, scope, id, part, from)? }?
 }
 
-priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -> Passage needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = bindings(mut s, scope)?
     params.push(.Text(id.clone()))
-    let found = s.ask("SELECT m.body, m.partial, m.session_id, m.ordinal $VISIBLE AND ($HERE OR $ELSEWHERE) AND m.id = ?6", params)?
+    let found = s.ask("SELECT m.body, m.partial, m.session_id, m.ordinal, s.native_id, x.provider, m.time_ms $VISIBLE AND ($HERE OR $ELSEWHERE) AND m.id = ?6", params)?
     if found.is_empty() { fail .Unavailable }
     let place = [found[0][2].clone(), found[0][3].clone()]
     let said = match part {
@@ -190,22 +197,34 @@ priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -
 SELECT body, partial FROM messages WHERE session_id = ? AND role = 'assistant' AND body != '' AND ordinal < ?
 ORDER BY ordinal DESC LIMIT 1
 """, place)?,
-        .Reply => s.ask("""
+        .Reply | .Replies => s.ask("""
 SELECT body, partial FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
   AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND ordinal > ?2
     AND CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END), 9223372036854775807)
-ORDER BY ordinal DESC LIMIT 1
+ORDER BY ordinal
 """, place)?,
     }
     if said.is_empty() { fail .NoReply }
-    let (text, truncated) = cut(masked(text(said[0][0])?), from, contract.EXCERPT_CHARS)
-    Excerpt { text, truncated, partial: said[0][1] == .Int(1) }
+    let bodies: Vec<str> = []
+    let partial = false
+    for row in said[if part == .Replies { 0 } else { said.len() - 1 }..] {
+        bodies.push(text(row[0])?)
+        if row[1] == .Int(1) { partial = true }
+    }
+    let (shown, truncated) = cut(masked_all(bodies), from, contract.EXCERPT_CHARS)
+    let prompt = found[0]
+    Passage {
+        session: text(prompt[4])?, source: text(prompt[5])?, date: moment(prompt[6]),
+        excerpt: Excerpt { text: shown, truncated, partial, replies: if said.len() > 1 { .Some(said.len()) } else { .None } },
+    }
 }
 
 /// RFC 3339 in UTC, to the second.
 pub fn date(ms: i64) -> str {
     std.time.format_rfc3339(std.time.Timestamp { ns: std.i64.saturating_mul(std.i64.div_floor(ms, 1000), 1000000000) })
 }
+
+priv fn moment(v: sqlite.Value) -> Option<str> { match v { .Int(ms) => .Some(date(ms)), _ => .None } }
 
 /// The distinct keywords in lower case.
 priv fn split(keywords: str) -> Vec<str> fails { Miss } {

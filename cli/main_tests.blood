@@ -110,3 +110,14 @@ test "a restore onto a damaged index says what to move" {
         }?
     }
 }
+
+test "a read shows one part of the turn" {
+    let parts: [(str, query.Part); 3] = [("--reply", .Reply), ("--replies", .Replies), ("--before", .Before)]
+    for (option, part) in parts {
+        assert parse(["m1", option.clone()])?.part == .Some(part)
+        for (other, _) in parts {
+            let both = try parse(["m1", option.clone(), other.clone()])
+            assert both == .Err(wrong(.BadArguments))
+        }
+    }
+}
