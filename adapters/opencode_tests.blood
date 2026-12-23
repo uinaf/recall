@@ -6,7 +6,7 @@ fn change(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
     db.exec(sql)?
 }
 
-fn scan(mut s: store.Store, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, std.json.Bad, Refusal } {
+fn scan(mut s: store.Store, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
     s.update() { mut s =>
         s.put_source("local-1", "opencode", "laptop", .Some(path.clone()))?
         scan_opencode(mut s, "local-1", path)?
@@ -51,7 +51,7 @@ fn with_source(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native
 test "separates typed prompts from injected text" {
     provide { sqlite.Native, std.sys.Host } {
         with_source() { mut s, source =>
-            assert scan(mut s, source)? == Scan { changed: 2, unchanged: 0, collided: [] }
+            assert scan(mut s, source)? == Scan { changed: 2, unchanged: 0 }
             assert rows(mut s)? == [
                 "ses_root/root/assistant/original/Inline answer \u{fffd}",
                 "ses_root/root/assistant/original/Yes.\n\nUse SQLite.",
@@ -88,12 +88,12 @@ test "a parent change in either direction changes visibility once" {
             let before = rows(mut s)?
             let known = ids(mut s)?
             change(source, "UPDATE session_v2 SET parent_id = 'ses_root' WHERE id = 'ses_side'")?
-            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1, collided: [] }
+            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1 }
             assert rows(mut s)?[6] == "ses_side/child/user/synthetic/Review the store"
             assert ids(mut s)? == known
-            assert scan(mut s, source)? == Scan { changed: 0, unchanged: 2, collided: [] }
+            assert scan(mut s, source)? == Scan { changed: 0, unchanged: 2 }
             change(source, "UPDATE session_v2 SET parent_id = NULL WHERE id = 'ses_side'")?
-            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1, collided: [] }
+            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1 }
             assert rows(mut s)? == before
             assert ids(mut s)? == known
         }?
@@ -119,7 +119,7 @@ test "follows edits, removals and moves, and keeps deleted sessions" {
             change(source, "UPDATE session_v2 SET directory = '/moved' WHERE id = 'ses_side'")?
             assert scan(mut s, source)?.changed == 1
             change(source, "DELETE FROM session_message WHERE session_id = 'ses_side'; DELETE FROM session_v2 WHERE id = 'ses_side'")?
-            assert scan(mut s, source)? == Scan { changed: 0, unchanged: 1, collided: [] }
+            assert scan(mut s, source)? == Scan { changed: 0, unchanged: 1 }
             assert rows(mut s)?.len() == 6
         }?
     }
@@ -135,27 +135,31 @@ test "an unknown parent stays unknown" {
     }
 }
 
-test "an unreadable source changes nothing" {
+test "one unreadable session keeps its content and does not stop the others" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            let _ = scan(mut s, source)?
+            change(source, "UPDATE session_message SET data = '{\"text\":7}', time_updated = 999 WHERE id = 'msg_9'; UPDATE session_message SET data = '{\"summary\":\"Newer work\"}', time_updated = 999 WHERE id = 'msg_7'")?
+            let want = Scan { changed: 1, gaps: [Gap { session: "ses_side", reason: .Malformed }] }
+            assert scan(mut s, source)? == want
+            assert rows(mut s)?[2] == "ses_root/root/system/synthetic/Newer work"
+            assert rows(mut s)?[6] == "ses_side/root/user/original/Review the store"
+            assert scan(mut s, source)? == Scan { unchanged: 1, gaps: want.gaps.clone() }
+        }?
+    }
+}
+
+test "an unsupported layout changes nothing" {
     provide { sqlite.Native, std.sys.Host } {
         with_source() { mut s, source =>
             let _ = scan(mut s, source)?
             let before = rows(mut s)?
-            change(source, "UPDATE session_message SET data = '{\"text\":7}', time_updated = 999 WHERE id = 'msg_9'; UPDATE session_v2 SET directory = '/moved' WHERE id = 'ses_root'")?
+            change(source, "DROP TABLE session_part")?
             let refused = false
-            let _ = scan(mut s, source) catch {
-                std.json.Bad { .. } => { refused = true; Scan { changed: 0, unchanged: 0, collided: [] } },
-                _ => ?,
-            }
+            let _ = scan(mut s, source) catch { Refusal.UnsupportedSchema => { refused = true; Scan {} }, _ => ? }
             assert refused
             assert rows(mut s)? == before
             assert s.generation()? == 1
-            change(source, "DROP TABLE session_part")?
-            let unsupported = false
-            let _ = scan(mut s, source) catch {
-                Refusal.UnsupportedSchema => { unsupported = true; Scan { changed: 0, unchanged: 0, collided: [] } },
-                _ => ?,
-            }
-            assert unsupported
         }?
     }
 }

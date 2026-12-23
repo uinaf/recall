@@ -1,0 +1,272 @@
+namespace adapters
+
+const LIVE: str = "00000000-0000-4000-8000-000000000001"
+const CHILD: str = "00000000-0000-4000-8000-000000000002"
+const GONE: str = "00000000-0000-4000-8000-000000000003"
+const BARE: str = "00000000-0000-4000-8000-000000000004"
+
+fn quoted(s: str) -> str { std.json.encode(s) }
+
+fn meta(id: str, more: str) -> str {
+    "{\"timestamp\":\"2026-01-02T10:00:00.000Z\",\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{\"id\":\"$id\",\"cwd\":\"/demo\",\"source\":\"cli\"$more}}\n"
+}
+
+fn item(ordinal: u64, body: str) -> str {
+    "{\"timestamp\":\"2026-01-02T10:00:01.000Z\",\"ordinal\":$ordinal,\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"completed_at_ms\":1767348001000,\"item\":$body}}\n"
+}
+
+fn asked(ordinal: u64, id: str, body: str) -> str {
+    item(ordinal, "{\"type\":\"UserMessage\",\"id\":\"$id\",\"content\":[{\"type\":\"text\",\"text\":${quoted(body)}}]}")
+}
+
+fn answered(ordinal: u64, id: str, body: str) -> str {
+    item(ordinal, "{\"type\":\"AgentMessage\",\"id\":\"$id\",\"content\":[{\"type\":\"Text\",\"text\":${quoted(body)}}]}")
+}
+
+fn live() -> str {
+    let injected = "{\"timestamp\":\"2026-01-02T10:00:00.500Z\",\"ordinal\":1,\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md\"}]}}\n"
+    let tool = item(3, "{\"type\":\"CommandExecution\",\"id\":\"i2\",\"command\":[\"ls\"],\"aggregated_output\":\"README.md\"}")
+    let thought = item(4, "{\"type\":\"Reasoning\",\"id\":\"i3\",\"summary_text\":[]}")
+    "${meta(LIVE, "")}$injected${asked(2, "i1", "Keep the index local?")}$tool$thought${answered(5, "i4", "Yes. Use SQLite.")}"
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+fn rollout(home: str, id: str) -> str { "$home/sessions/2026/01/02/rollout-2026-01-02T10-00-00-$id.jsonl" }
+
+fn archived(home: str, id: str) -> str { "$home/archived_sessions/rollout-2026-01-02T10-00-00-$id.jsonl" }
+
+fn scan_home(mut s: store.Store, home: str, options: CodexOptions) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+    s.update() { mut s =>
+        s.put_source("local-1", "codex", "laptop", .Some(home.clone()))?
+        scan_codex(mut s, "local-1", home, options)?
+    }?
+}
+
+/// Each message as `thread/role/origin/kind/body`, in thread and position order.
+fn turns(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let sessions: Map<str, str> = Map.new()
+    let kinds: Map<str, str> = Map.new()
+    s.each_record() { r =>
+        match r {
+            .Session { id, native_id, .. } => { sessions.insert(id.clone(), native_id[35..].clone()) }
+            .Provenance { message_id, kind, .. } => { kinds.insert(message_id.clone(), name(kind)) }
+            _ => {}
+        }
+    }?
+    let out: Vec<str> = []
+    s.each_record() { r =>
+        if r is .Message { id, session_id, role, origin, body, .. } {
+            out.push("${sessions.lookup(session_id) ?? ""}/${name(role)}/${name(origin)}/${kinds.lookup(id) ?? ""}/$body")
+        }
+    }?
+    out.sort()
+    out
+}
+
+fn with_home(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, std.Malformed, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-codex")?
+    defer { dir.close() ?? () }
+    let home = dir.join("codex")?
+    std.sys.Fs.make_dir_all("$home/sessions/2026/01/02")?
+    std.sys.Fs.make_dir_all("$home/archived_sessions")?
+    change("$home/state_5.sqlite", std.sys.Fs.read_text("fixtures/sources/codex-state.sql")?.replace("HOME", home))?
+    change("$home/thread_history_1.sqlite", std.sys.Fs.read_text("fixtures/sources/codex-history.sql")?)?
+    let s = store.Store.create(dir.join("index.db")?)?
+    defer s.close()
+    body(mut s, home)?
+}
+
+fn native() -> Vec<str> {
+    ["1/assistant/original/native/Yes. Use SQLite.", "1/tool/original/native/", "1/user/original/native/Keep the index local?"]
+}
+
+fn recovered() -> Vec<str> {
+    ["1/assistant/original/recovered/Yes. Use SQLite.", "1/user/original/recovered/Keep the index local?"]
+}
+
+fn only(rows: [str], prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows { if row.starts_with(prefix) { out.push(row.clone()) } }
+    out
+}
+
+test "reads plain and compressed rollouts the same way" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            put(rollout(home, LIVE), live())?
+            assert scan_home(mut s, home, CodexOptions {})? == Scan { changed: 1 }
+            assert turns(mut s)? == native()
+            assert scan_home(mut s, home, CodexOptions {})? == Scan { unchanged: 1 }
+            std.sys.Fs.remove(rollout(home, LIVE))?
+            let packed = std.compress.zstd.compress(std.bytes.of_str(live()))
+            std.sys.Fs.write("${archived(home, LIVE)}.zst", packed)?
+            assert scan_home(mut s, home, CodexOptions {})? == Scan { changed: 1 }
+            assert turns(mut s)? == native()
+        }?
+    }
+}
+
+test "marks prompts from other threads and automations as synthetic" {
+    provide { sqlite.Native, std.sys.Host } {
+        for (more, want) in [
+            ("", "2/user/original/native/Go"),
+            (",\"thread_source\":\"user\"", "2/user/original/native/Go"),
+            (",\"thread_source\":\"nightly\"", "2/user/synthetic/native/Go"),
+            (",\"thread_source\":\"subagent\"", "2/user/synthetic/native/Go"),
+            (",\"parent_thread_id\":\"00000000-0000-4000-8000-000000000001\"", "2/user/synthetic/native/Go"),
+        ] {
+            with_home() { mut s, home =>
+                put(rollout(home, CHILD), "${meta(CHILD, more)}${asked(1, "i1", "Go")}")?
+                assert scan_home(mut s, home, CodexOptions {})? == Scan { changed: 1 }
+                assert turns(mut s)? == [want.clone()]
+            }?
+        }
+    }
+}
+
+test "reads the older event layout" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let old = "{\"timestamp\":\"2026-01-02T10:00:01Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Old ask\"}}\n{\"timestamp\":\"2026-01-02T10:00:02Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\"}}\n{\"timestamp\":\"2026-01-02T10:00:03Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"Old reply\"}}\n"
+            put(rollout(home, CHILD), "${meta(CHILD, "")}$old${asked(9, "i1", "New ask")}")?
+            assert scan_home(mut s, home, CodexOptions {})? == Scan { changed: 1 }
+            assert turns(mut s)? == [
+                "2/assistant/original/native/Old reply", "2/tool/original/native/", "2/user/original/native/New ask", "2/user/original/native/Old ask",
+            ]
+        }?
+    }
+}
+
+test "a line still being written waits for the next scan" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let whole = "${live()}${asked(6, "i5", "And backups?")}"
+            put(rollout(home, LIVE), whole[..whole.len() - 1].clone())?
+            assert scan_home(mut s, home, CodexOptions {})? == Scan { changed: 1 }
+            assert turns(mut s)? == native()
+            put(rollout(home, LIVE), whole)?
+            assert scan_home(mut s, home, CodexOptions {})? == Scan { changed: 1 }
+            assert turns(mut s)?.len() == 4
+        }?
+    }
+}
+
+test "damaged, truncated and ambiguous rollouts keep the indexed copy" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let path = rollout(home, LIVE)
+            let recover = CodexOptions { recover: true, exclude: [archived(home, GONE)] }
+            put(path, live())?
+            assert scan_home(mut s, home, recover)?.gaps == []
+            put(path, "${live()}{\"type\":\"event_msg\",\"payload\":\n")?
+            assert scan_home(mut s, home, recover)?.gaps == [Gap { session: LIVE, reason: .Malformed }]
+            put(path, "${meta(LIVE, "")}${asked(2, "i1", "Keep the index local?")}")?
+            assert scan_home(mut s, home, recover)?.gaps == [Gap { session: LIVE, reason: .Shrunk }]
+            put(path, live())?
+            put(archived(home, LIVE), live())?
+            assert scan_home(mut s, home, recover)?.gaps == [Gap { session: LIVE, reason: .Collision }]
+            std.sys.Fs.remove(archived(home, LIVE))?
+            put(path, "")?
+            assert scan_home(mut s, home, recover)?.gaps == []
+            std.sys.Fs.remove(path)?
+            put("$path.zst", "not zstd")?
+            assert scan_home(mut s, home, recover)?.gaps == [Gap { session: LIVE, reason: .Malformed }]
+            assert only(turns(mut s)?, "1/") == native()
+        }?
+    }
+}
+
+test "recovers missing and empty rollouts once, only when enabled" {
+    provide { sqlite.Native, std.sys.Host } {
+        for empty in [true, false] {
+            with_home() { mut s, home =>
+                if empty { put(rollout(home, LIVE), "")? }
+                assert scan_home(mut s, home, CodexOptions {})? == Scan {}
+                let recover = CodexOptions { recover: true }
+                assert scan_home(mut s, home, recover)? == Scan { changed: 2, lost: 1 }
+                assert only(turns(mut s)?, "1/") == recovered()
+                assert only(turns(mut s)?, "3/") == ["3/user/synthetic/recovered/Delegated"]
+                assert scan_home(mut s, home, recover)? == Scan { unchanged: 2, lost: 1 }
+            }?
+        }
+    }
+}
+
+test "a returning rollout replaces its recovered copy under the same IDs" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let recover = CodexOptions { recover: true }
+            let _ = scan_home(mut s, home, recover)?
+            let before = ids(mut s)?
+            put(archived(home, LIVE), live())?
+            assert scan_home(mut s, home, recover)? == Scan { changed: 1, unchanged: 1, lost: 1 }
+            assert only(turns(mut s)?, "1/") == native()
+            let after = ids(mut s)?
+            for id in before { assert after.contains(id) }
+            std.sys.Fs.remove(archived(home, LIVE))?
+            assert scan_home(mut s, home, recover)? == Scan { unchanged: 1, lost: 1 }
+            assert only(turns(mut s)?, "1/") == native()
+        }?
+    }
+}
+
+test "exclusions hold for live and recovered threads through an alias" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let alias = "$home-alias"
+            std.sys.Fs.symlink(home, alias)?
+            defer { std.sys.Fs.remove(alias) ?? () }
+            let options = CodexOptions { recover: true, exclude: ["$alias/sessions/2026", "$alias/archived_sessions/"] }
+            assert scan_home(mut s, home, options)? == Scan {}
+            put(rollout(home, LIVE), live())?
+            assert scan_home(mut s, alias, options)? == Scan {}
+            assert turns(mut s)? == []
+            let moved = CodexOptions { recover: true, exclude: ["$alias/sessions"] }
+            assert scan_home(mut s, home, moved)?.gaps == []
+            assert only(turns(mut s)?, "1/") == []
+        }?
+    }
+}
+
+test "links and other homes never supply or replace a thread" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let recover = CodexOptions { recover: true }
+            put("$home/elsewhere.jsonl", live())?
+            std.sys.Fs.symlink("$home/elsewhere.jsonl", rollout(home, LIVE))?
+            assert scan_home(mut s, home, recover)?.gaps == [Gap { session: LIVE, reason: .Foreign }]
+            assert only(turns(mut s)?, "1/") == []
+            std.sys.Fs.remove(rollout(home, LIVE))?
+            std.sys.Fs.remove_tree("$home/sessions/2026")?
+            std.sys.Fs.symlink("/nonexistent", "$home/sessions/2026")?
+            assert scan_home(mut s, home, recover)?.gaps == [
+                Gap { session: "${std.sys.Fs.resolve(home)?}/sessions/2026", reason: .Foreign },
+                Gap { session: LIVE, reason: .Foreign }, Gap { session: BARE, reason: .Foreign },
+            ]
+            std.sys.Fs.remove("$home/sessions/2026")?
+            change("$home/state_5.sqlite", "UPDATE threads SET rollout_path = '/another/.codex/sessions/2026/01/02/rollout-2026-01-02T10-00-00-' || id || '.jsonl' WHERE id LIKE '%1'")?
+            assert scan_home(mut s, home, recover)?.gaps == [Gap { session: LIVE, reason: .Foreign }]
+            assert only(turns(mut s)?, "1/") == []
+        }?
+    }
+}
+
+test "a deleted thread is not recovered and a half-present history is refused" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let recover = CodexOptions { recover: true }
+            change("$home/state_5.sqlite", "DELETE FROM threads WHERE id LIKE '%1'")?
+            assert scan_home(mut s, home, recover)?.gaps == []
+            assert only(turns(mut s)?, "1/") == []
+            std.sys.Fs.remove("$home/state_5.sqlite")?
+            let refused = false
+            let _ = scan_home(mut s, home, recover) catch { Refusal.UnsupportedSchema => { refused = true; Scan {} }, _ => ? }
+            assert refused
+            std.sys.Fs.remove("$home/thread_history_1.sqlite")?
+            assert scan_home(mut s, home, recover)? == Scan {}
+        }?
+    }
+}
