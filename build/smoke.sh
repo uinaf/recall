@@ -162,6 +162,7 @@ for private in "$home/clean/.local/share/recall" "$home/.local/share/recall"; do
 done
 
 run skill | grep -q '^name: recall$'
+env -i CLAUDE_CONFIG_DIR="$home/set" "$bin" skill claude | grep -q "$home/set/skills/recall" || { echo "skill needs HOME for a set folder" >&2; exit 1; }
 for agent in "claude .claude" "codex .agents" "opencode .config/opencode"; do
   file="$home/${agent#* }/skills/recall/SKILL.md" agent=${agent% *}
   expect 0 "{\"v\":1,\"path\":\"$file\",\"state\":\"absent\",\"next\":\"recall skill $agent --install\"}" skill "$agent"

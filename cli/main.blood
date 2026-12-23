@@ -153,6 +153,12 @@ priv fn set_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     fallback.clone()
 }
 
+/// The absolute folder that the variable `name` holds, or `below` in the home folder.
+fn folder_at(name: str, below: str) -> str needs { std.sys.Env } fails { Failed } {
+    if std.sys.Env.var(name) is .Some(dir) && dir.starts_with("/") { return dir }
+    "${home()?}/$below"
+}
+
 /// Where each agent keeps its history by default.
 priv fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails { Failed } {
     let base = home()?
@@ -197,11 +203,10 @@ priv fn skill_command(args: [str]) -> str needs { std.sys.Env, std.sys.Fs, std.s
     if args.is_empty() { return skill.TEXT.trim_end().clone() }
     let install = args.len() == 2 && args[1] == "--install"
     if args.len() > 1 && !install { fail Failed { code: .InvalidInput } }
-    let base = home()?
     let folder = match args[0] {
-        "claude" => set_or("CLAUDE_CONFIG_DIR", "$base/.claude"),
-        "codex" => "$base/.agents",
-        "opencode" => "${set_or("XDG_CONFIG_HOME", "$base/.config")}/opencode",
+        "claude" => folder_at("CLAUDE_CONFIG_DIR", ".claude")?,
+        "codex" => "${home()?}/.agents",
+        "opencode" => "${folder_at("XDG_CONFIG_HOME", ".config")?}/opencode",
         _ => fail Failed { code: .InvalidInput },
     }
     let path = "$folder/skills/recall/SKILL.md"
