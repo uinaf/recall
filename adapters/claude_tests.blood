@@ -268,6 +268,8 @@ test "no order of growth, lost replies and restores loses or moves a message" (s
             let state = seed + 1
             let live: Vec<str> = []
             let want: Vec<str> = []
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            let was: i64 = 0
             for step in 0u64..30 {
                 state = state * 48271 % 2147483647
                 if state % 3 == 0 && live.len() > 1 {
@@ -279,7 +281,9 @@ test "no order of growth, lost replies and restores loses or moves a message" (s
                     want.push("Word $step")
                 }
                 if state % 7 == 0 { s.update() { mut s => s.put_source("local-1", "claude_code", .None)?; s.put_checkpoint("local-1", FIRST, "")? }? }
-                put("$home/projects/-demo/$FIRST.jsonl", std.text.join(live, ""))?
+                put(path, std.text.join(live, ""))?
+                while std.sys.Fs.stat(path)?.modified.ns == was { put(path, std.text.join(live, ""))? }
+                was = std.sys.Fs.stat(path)?.modified.ns
                 let _ = scan_there(mut s, home)?
                 assert bodies_of(mut s)? == want
             }
