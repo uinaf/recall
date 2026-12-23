@@ -18,6 +18,8 @@ cat <<END
 class Recall < Formula
   desc "Find and cite local coding conversations"
   homepage "https://github.com/uinaf/recall"
+  url "$base-macos-arm64.tar.gz"
+  sha256 "$mac"
   license "MIT"
 
   livecheck do
@@ -28,11 +30,6 @@ class Recall < Formula
   on_macos do
     depends_on arch: :arm64
     depends_on macos: :sequoia
-
-    on_arm do
-      url "$base-macos-arm64.tar.gz"
-      sha256 "$mac"
-    end
   end
 
   on_linux do
