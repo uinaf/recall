@@ -112,8 +112,7 @@ jobs:
         with:
           path: release
           merge-multiple: true
-      - id: release
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+      - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
         with:
           semantic_version: 26.0.3
           extra_plugins: |
@@ -125,11 +124,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Check the published release
-        if: steps.release.outputs.new_release_published == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.new_release_git_tag }}
+          TAG: v${{ needs.plan.outputs.version }}
         run: |
+          if [ -z "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+            echo "main moved on, so a newer run releases this commit"
+            exit 0
+          fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
           mkdir published
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
