@@ -168,6 +168,11 @@ test "refuses to write metadata that would span lines" {
     }
 }
 
+test "accepts only one object as metadata" {
+    for good in ["{}", "{\"a\":[1]}"] { assert is_metadata(good) }
+    for bad in ["", "[]", "{", "{},{}", "{}{}", "{}]", "{\n}", "{\"a\":${"[".repeat(127)}${"]".repeat(127)}}"] { assert !is_metadata(bad) }
+}
+
 test "derives the shared IDs and keeps part boundaries" {
     assert derive_id("m", ["local-1", "s2", "m7"]) == "ma5612005b1fe4107"
     assert derive_id("s", ["local-1", "s2"]) == "s267dc97d12a534f2"

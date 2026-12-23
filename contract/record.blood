@@ -68,12 +68,15 @@ pub fn Record.decode(line: str) -> Option<Record> {
     .Some(record)
 }
 
-/// Whether `metadata` can be the metadata of an archived message.
+/// Whether `metadata` can be the metadata of an archived message: one object, also one level deeper.
 pub fn is_metadata(metadata: str) -> bool {
     if !metadata.starts_with("{") || metadata.contains("\n") || metadata.contains("\r") { return false }
-    let json = std.json.Cursor.new(std.bytes.of_str("[$metadata]"))
-    json.skip_value() catch { std.json.Bad { .. } => return false }
-    json.at_end()
+    for text in [metadata.clone(), "[$metadata]"] {
+        let json = std.json.Cursor.new(std.bytes.of_str(text))
+        json.skip_value() catch { std.json.Bad { .. } => return false }
+        if !json.at_end() { return false }
+    }
+    true
 }
 
 pub fn Record.encode(r: Record) -> str { std.json.encode(r) }
