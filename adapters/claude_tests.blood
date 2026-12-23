@@ -27,6 +27,13 @@ fn lines_of(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqli
     out
 }
 
+/// The text of every message, in session and position order.
+fn bodies_of(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let out: Vec<str> = []
+    for row in s.ask("SELECT body FROM messages JOIN sessions s ON s.id = session_id ORDER BY native_id, ordinal", [])? { if row[0] is .Text(one) { out.push(one.clone()) } }
+    out
+}
+
 fn with_claude(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, E } {
     let dir = std.r#test.TempDir.with_prefix("recall-claude")?
     defer { dir.close() ?? () }
@@ -216,6 +223,66 @@ test "a rewritten transcript does not replace what it no longer has" {
             assert scan_there(mut s, home)? == Scan { gaps: [Gap { session: FIRST, reason: .Diverged }] }
             put(path, "${typed("a", "One")}${typed("b", "Changed")}${typed("c", "Three")}")?
             assert scan_there(mut s, home)? == Scan { changed: 1 }
+        }?
+    }
+}
+
+test "a rewritten transcript keeps the replies that it no longer has, each in its place" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            let all = "${typed("a", "One")}${told("b", "Two")}${typed("c", "Three")}${told("d", "Four")}"
+            put(path, all)?
+            let _ = scan_there(mut s, home)?
+            let less = all.replace(told("b", "Two"), "")
+            put(path, "$less${typed("e", "Five")}")?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["One", "Two", "Three", "Four", "Five"]
+            assert scan_there(mut s, home)? == Scan { unchanged: 1 }
+            put(path, "$less${typed("e", "Five")}${told("f", "Six")}")?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["One", "Two", "Three", "Four", "Five", "Six"]
+            put(path, "$less{broken}\n${typed("e", "Five")}${told("f", "Six")}${told("g", "Seven")}")?
+            assert scan_there(mut s, home)? == Scan { changed: 1, gaps: [Gap { session: FIRST, reason: .Malformed }] }
+            assert bodies_of(mut s)? == ["One", "Two", "Three", "Four", "Five", "Six", "Seven"]
+        }?
+    }
+}
+
+test "an edited or renamed reply does not appear twice" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            put(path, "${typed("a", "One")}${told("b", "Two")}${told("c", "Done")}${typed("d", "Go")}${told("e", "Done")}")?
+            let _ = scan_there(mut s, home)?
+            put(path, "${typed("a", "One")}${told("b", "Edited")}${told("x", "Done")}${typed("d", "Go")}${told("f", "More")}")?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["One", "Edited", "Done", "Go", "Done", "More"]
+        }?
+    }
+}
+
+test "no order of growth, lost replies and restores loses or moves a message" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let state = seed + 1
+            let live: Vec<str> = []
+            let want: Vec<str> = []
+            for step in 0u64..30 {
+                state = state * 48271 % 2147483647
+                if state % 3 == 0 && live.len() > 1 {
+                    let at = state / 3 % live.len()
+                    if live[at].contains("\"type\":\"assistant\"") { let _ = live.try_remove(at) }
+                }
+                if state % 4 > 0 {
+                    live.push(if state % 5 < 2 { typed("k$step", "Word $step") } else { told("k$step", "Word $step") })
+                    want.push("Word $step")
+                }
+                if state % 7 == 0 { s.update() { mut s => s.put_source("local-1", "claude_code", .None)?; s.put_checkpoint("local-1", FIRST, "")? }? }
+                put("$home/projects/-demo/$FIRST.jsonl", std.text.join(live, ""))?
+                let _ = scan_there(mut s, home)?
+                assert bodies_of(mut s)? == want
+            }
         }?
     }
 }

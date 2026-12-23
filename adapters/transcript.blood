@@ -16,8 +16,8 @@ priv const DRIFT_MS: i64 = 10000
 /// Brings the session in `file` up to date. `reader` is part of the cursor: change it when `parse`
 /// must produce different records for the same file. `parse` returns nothing for a damaged file.
 ///
-/// A file that was only appended to replaces what the index holds. Any other file does so only when
-/// it covers all of that, and is a gap otherwise.
+/// A file that was only appended to replaces what the index holds. Any other file is joined with
+/// that, and is a gap when it cannot be. A copy that another tool made only gives way as a whole.
 fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: str, file: Transcript, parse: [u8] -> Option<(store.Session, Vec<store.Message>)>) -> Settled needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
     let state = " ${file.modified} $reader ${file.path}\n"
     let before = s.checkpoint(source_id, file.id)? ?? ""
@@ -33,20 +33,119 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
     let .Some((session, messages)) = parse(bytes) else {
         scan.gap(file.id, .Malformed)
         if parse(without_damage(bytes)) is .Some((session, messages)) {
-            if messages.is_empty() || messages.len() < held.count || !covers(session, messages, held) { return .Yes }
+            if messages.is_empty() || !held.native && (messages.len() < held.count || !covers(session, messages, held)) { return .Yes }
             for m in mut messages { m.partial = true }
+            if held.native {
+                match join(messages, s.messages(source_id, file.id)?) {
+                    .Whole => {}
+                    .Joined(all) => { messages = all.clone() }
+                    .Stays(_) => return .Yes,
+                }
+            }
             scan.commit(mut s, session, messages, "", true)?
         }
         return .Yes
     }
-    if !appended(before, bytes) && !covers(session, messages, held) {
-        scan.keep(mut s, session, messages, held)?
-        return .Yes
+    let len = if bytes.len() < file.len { bytes.len() } else { file.len }
+    let seen = sample(bytes[..len])
+    if !appended(before, bytes) {
+        if held.native {
+            match join(messages, s.messages(source_id, file.id)?) {
+                .Whole => {}
+                .Joined(all) => { messages = all.clone(); seen = JOINED }
+                .Stays(reason) => { scan.gap(file.id, reason); return .Yes }
+            }
+        } else if !covers(session, messages, held) {
+            scan.keep(session, messages, held)
+            return .Yes
+        }
     }
     if messages.is_empty() { return .Empty }
-    let len = if bytes.len() < file.len { bytes.len() } else { file.len }
-    scan.commit(mut s, session, messages, "$len ${sample(bytes[..len])}$state", true)?
+    scan.commit(mut s, session, messages, "$len $seen$state", true)?
     .Yes
+}
+
+/// Stands in a cursor for the digest of the file when the index holds more than the file. So the next
+/// scan does not take a longer file for all of the session.
+priv const JOINED: str = "joined"
+
+/// What a transcript means for the messages that the index holds of its session.
+priv enum Join {
+    /// The transcript has all of them.
+    Whole,
+    /// The transcript, with the messages that it no longer has in their old places.
+    Joined(Vec<store.Message>),
+    /// The index must stay as it is.
+    Stays(adapters.Reason),
+}
+
+/// Joins `messages` with the `old` ones of the same session. A message that is gone stays behind the one
+/// that it followed. Nothing changes when a prompt is gone, when another message took the position
+/// that names a lost one, or when `messages` bring nothing new.
+priv fn join(messages: [store.Message], old: [store.Message]) -> Join {
+    let places: Map<str, u64> = Map.new()
+    for i in 0..messages.len() { places.insert(messages[i].native_key.clone(), i) }
+    let twins: Vec<Option<u64>> = []
+    let taken: Set<u64> = Set.new()
+    for one in old {
+        let twin = places.get_cloned(one.native_key)
+        if twin is .Some(i) && positional(one.native_key) && !messages[i].body.starts_with(one.body) { twin = .None }
+        if twin is .Some(i) { let _ = taken.insert(i) }
+        twins.push(twin)
+    }
+    let lost: Map<u64, Vec<u64>> = Map.new()
+    let torn = false
+    let fresh = false
+    let turn: u64 = 0
+    let next: u64 = 0
+    for i in 0..old.len() {
+        let one = old[i].clone()
+        if twins[i] is .None && (one.role != .User || positional(one.native_key)) {
+            for j in turn..messages.len() {
+                if !taken.contains(j) && repeats_message(messages[j], one) {
+                    twins[i] = .Some(j)
+                    let _ = taken.insert(j)
+                    break
+                }
+                if messages[j].role == .User { break }
+            }
+        }
+        if twins[i] is .Some(j) {
+            next = j + 1
+            if one.role == .User { turn = next }
+            let now = messages[j].clone()
+            let same = store.Message { ordinal: one.ordinal, partial: one.partial, ..now.clone() }
+            if same != one { fresh = true }
+            continue
+        }
+        if one.role == .User || places.contains(one.native_key) { torn = true }
+        let list = lost.get_cloned(next) ?? []
+        list.push(i)
+        lost.insert(next, list)
+    }
+    let more = taken.len() < messages.len()
+    if torn || !lost.is_empty() && !more && !fresh { return .Stays(if more { .Diverged } else { .Shrunk }) }
+    if lost.is_empty() { return .Whole }
+    let out: Vec<store.Message> = []
+    let at: u64 = 0
+    for j in 0..messages.len() + 1 {
+        let here: Vec<store.Message> = []
+        for i in lost.get_cloned(j) ?? [] { here.push(old[i].clone()) }
+        if j < messages.len() { here.push(messages[j].clone()) }
+        for m in here {
+            let ordinal = if m.ordinal > at { m.ordinal } else { at }
+            out.push(store.Message { ordinal, ..m.clone() })
+            at = if ordinal < contract.MAX_COUNT { ordinal + 1 } else { ordinal }
+        }
+    }
+    .Joined(out)
+}
+
+/// Whether `key` only says where a message was, as with a Codex line or an Antigravity step.
+priv fn positional(key: str) -> bool { key.starts_with("line-") || key.contains("/") }
+
+priv fn repeats_message(now: store.Message, one: store.Message) -> bool {
+    now.role == one.role && now.body == one.body && (!one.body.is_empty() || now.metadata == one.metadata)
 }
 
 /// Both ends of `bytes`, as a short digest.
@@ -69,33 +168,23 @@ priv fn appended(before: str, bytes: [u8]) -> bool {
     len <= bytes.len() && sample(bytes[..len]) == parts[1]
 }
 
-/// Whether `messages` have everything that the index holds. Copies from the same transcript share
-/// their keys and positions. Any other copy only shares the time, because its keys differ and its
-/// text can be shortened. It can also call a task for a subagent a prompt.
+/// Whether `messages` have everything of a copy that another tool made. It only shares the time,
+/// because its keys differ and its text can be shortened. It can also call a task for a subagent a
+/// prompt.
 fn covers(session: store.Session, messages: [store.Message], held: store.Held) -> bool {
     if held.count == 0 { return true }
-    let keys: Set<str> = Set.new()
-    let reach: u64 = 0
     let prompts: u64 = 0
     let first: i64 = std.i64.MAX
     let last: i64 = std.i64.MIN
     for m in messages {
-        if m.role == .User {
-            prompts += 1
-            let _ = keys.insert(m.native_key.clone())
-        }
-        if m.ordinal > reach { reach = m.ordinal }
+        if m.role == .User { prompts += 1 }
         if m.time_ms is .Some(ms) {
             if ms < first { first = ms }
             if ms > last { last = ms }
         }
     }
-    if held.native {
-        for key in held.prompts { if !keys.contains(key) { return false } }
-        return !messages.is_empty() && reach >= held.reach
-    }
-    if prompts == 0 && !held.prompts.is_empty() && (session.origin == .Root || messages.len() < held.count) { return false }
-    let .Some((from, to)) = held.times else { return prompts >= held.prompts.len() }
+    if prompts == 0 && held.prompts > 0 && (session.origin == .Root || messages.len() < held.count) { return false }
+    let .Some((from, to)) = held.times else { return prompts >= held.prompts }
     first != std.i64.MAX && first - DRIFT_MS <= from && last + DRIFT_MS >= to
 }
 

@@ -28,15 +28,12 @@ priv fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
 }
 
 /// What the index holds of one session, whatever wrote it.
-@derive(std.Eq, std.Show)
+@derive(Copy, std.Eq, std.Show)
 pub struct Held {
     pub count: u64
     /// It came from the agent's own transcript.
     pub native: bool
-    /// The native key of every prompt.
-    pub prompts: Vec<str>
-    /// The highest position.
-    pub reach: u64
+    pub prompts: u64
     /// The times of the earliest and the latest message.
     pub times: Option<(i64, i64)>
 }
@@ -44,19 +41,26 @@ pub struct Held {
 pub fn Store.held(mut s: Store, source_id: str, native_id: str) -> Held needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let id: sqlite.Value = .Text(contract.derive_id("s", [source_id.clone(), native_id.clone()]))
     let row = s.db.query("""
-SELECT count(*), coalesce(max(kind = 'native'), 0), coalesce(max(ordinal), 0), min(time_ms), max(time_ms) FROM messages WHERE session_id = ?
-""", [id.clone()])?[0].clone()
-    let prompts: Vec<str> = []
-    for one in s.db.query("SELECT native_key FROM messages WHERE session_id = ? AND role = 'user'", [id])? { prompts.push(text(one[0])?) }
+SELECT count(*), coalesce(max(kind = 'native'), 0), count(*) FILTER (WHERE role = 'user'), min(time_ms), max(time_ms) FROM messages WHERE session_id = ?
+""", [id])?[0].clone()
     let times: Option<(i64, i64)> = .None
     if maybe_int(row[3])? is .Some(first) && maybe_int(row[4])? is .Some(last) { times = .Some((first, last)) }
-    Held { count: natural(row[0])?, native: int(row[1])? != 0, prompts, reach: natural(row[2])?, times }
+    Held { count: natural(row[0])?, native: int(row[1])? != 0, prompts: natural(row[2])?, times }
 }
 
-/// Whether the message `native_key` of a session is in the index.
-pub fn Store.has(mut s: Store, source_id: str, native_id: str, native_key: str) -> bool needs { sqlite.Native } fails { sqlite.Error } {
-    let id = contract.derive_id("m", [source_id.clone(), native_id.clone(), native_key.clone()])
-    !s.db.query("SELECT 1 FROM messages WHERE id = ?", [.Text(id)])?.is_empty()
+/// Every message of a session, by position.
+pub fn Store.messages(mut s: Store, source_id: str, native_id: str) -> Vec<Message> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let id = contract.derive_id("s", [source_id.clone(), native_id.clone()])
+    let out: Vec<Message> = []
+    for row in s.db.query("""
+SELECT native_key, ordinal, role, origin, body, time_ms, metadata, kind, partial FROM messages WHERE session_id = ? ORDER BY ordinal
+""", [.Text(id)])? {
+        out.push(Message {
+            native_key: text(row[0])?, ordinal: natural(row[1])?, role: unwire(row[2])?, origin: unwire(row[3])?, body: text(row[4])?,
+            time_ms: maybe_int(row[5])?, metadata: text(row[6])?, kind: unwire(row[7])?, partial: int(row[8])? != 0,
+        })
+    }
+    out
 }
 
 /// A folder with conversations whose repository is not certain, and the repositories that agents

@@ -64,7 +64,7 @@ priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan nee
         }
         let held = s.held(source_id, native_id)?
         if !held.native && !covers(session, messages, held) {
-            scan.keep(mut s, session, messages, held)?
+            scan.keep(session, messages, held)
             continue
         }
         scan.commit(mut s, session, messages, cursor, !held.native)?

@@ -335,6 +335,36 @@ test "a new reader may find fewer messages in a rollout that grew, not in one th
     }
 }
 
+test "a rewritten rollout keeps the answer that it no longer has" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let path = rollout(home, LIVE)
+            put(path, live())?
+            let _ = scan_home(mut s, home, Options {})?
+            put(path, "${meta(LIVE, "")}${asked(2, "i1", "Keep the index local?")}${asked(6, "i5", "And backups?")}${answered(7, "i6", "Yes.")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["Keep the index local?", "", "Yes. Use SQLite.", "And backups?", "Yes."]
+        }?
+    }
+}
+
+test "an answer stays when another one took its line, and follows a line that moved" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let path = rollout(home, LIVE)
+            let head = "${meta(LIVE, "")}${sent_as(1, "user", "Go")}"
+            put(path, "$head${sent_as(2, "assistant", "One.")}${sent_as(3, "assistant", "Two.")}")?
+            let _ = scan_home(mut s, home, Options {})?
+            put(path, "$head${sent_as(2, "assistant", "Two.")}${sent_as(3, "assistant", "Three.")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { gaps: [Gap { session: LIVE, reason: .Diverged }] }
+            assert bodies_of(mut s)? == ["Go", "One.", "Two."]
+            put(path, "$head${sent_as(4, "assistant", "One.")}${sent_as(5, "assistant", "Two.")}${sent_as(6, "assistant", "Three.")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["Go", "One.", "Two.", "Three."]
+        }?
+    }
+}
+
 test "recovery does not replace a longer copy" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>

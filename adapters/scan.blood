@@ -58,11 +58,10 @@ fn Scan.missing(mut scan: Scan, mut s: store.Store, source_id: str) needs { sqli
 }
 
 /// Records that `messages` do not cover what the index holds of `session`, which therefore stays.
-fn Scan.keep(mut scan: Scan, mut s: store.Store, session: store.Session, messages: [store.Message], held: store.Held) needs { sqlite.Native } fails { sqlite.Error } {
+fn Scan.keep(mut scan: Scan, session: store.Session, messages: [store.Message], held: store.Held) {
     let reason = Reason.Shrunk
     for m in messages {
-        let known = if held.native { s.has(session.source_id, session.native_id, m.native_key)? }
-        else if held.times is .Some((from, to)) && m.time_ms is .Some(ms) { ms + DRIFT_MS >= from && ms - DRIFT_MS <= to }
+        let known = if held.times is .Some((from, to)) && m.time_ms is .Some(ms) { ms + DRIFT_MS >= from && ms - DRIFT_MS <= to }
         else { true }
         if !known { reason = .Diverged }
     }
