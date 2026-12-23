@@ -9,9 +9,6 @@ pub struct Names { pub remote: Option<str> = .None, pub local: Option<str> = .No
 /// The name to save for a conversation.
 pub fn Names.best(n: Names) -> Option<str> { if n.remote is .Some(name) { .Some(name.clone()) } else { n.local.clone() } }
 
-/// How a name starts that must not leave this computer.
-pub const LOCAL: str = "local:"
-
 /// The longest Git file that is read. A larger one is no repository file that a person wrote.
 priv const MAX_FILE: u64 = 1048576
 
@@ -46,7 +43,7 @@ priv fn names_at(root: str) -> Names needs { std.sys.Fs } {
     let .Some(config) = small_text("$shared/config") else { return Names {} }
     let place = std.sys.Fs.resolve(shared) ?? ""
     if place.is_empty() { return Names {} }
-    Names { remote: remote_in(config), local: .Some("$LOCAL$place") }
+    Names { remote: remote_in(config), local: .Some("${contract.LOCAL}$place") }
 }
 
 /// The name of a clone's `origin`, or of its only remote.

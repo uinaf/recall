@@ -500,14 +500,18 @@ priv fn rollout_id(path: str) -> Option<str> {
     if is_uuid(id) { .Some(id) } else { .None }
 }
 
-/// The remote that Codex noted for each thread. Its number in the file name grows with the layout, so
-/// every database counts, and one that cannot be read or has another layout gives nothing.
+/// The remote that Codex noted for each thread, newest last. The number in the file name grows with the
+/// layout, so every database counts, and one that cannot be read or has another layout gives nothing.
 priv fn codex_remotes(root: str) -> Vec<(str, str)> needs { sqlite.Native, std.sys.Fs } {
     let out: Vec<(str, str)> = []
     let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return out }
+    let names: Vec<(u64, str)> = []
     for entry in entries {
-        if entry.kind != .File || !entry.name.starts_with("state_") || !entry.name.ends_with(".sqlite") { continue }
-        for row in noted("$root/${entry.name}") catch { Refusal.Unreadable | Refusal.UnsupportedSchema | Refusal.BadRecord => continue } { out.push(row.clone()) }
+        if entry.kind == .File && entry.name.starts_with("state_") && entry.name.ends_with(".sqlite") { names.push((entry.name.len(), entry.name.clone())) }
+    }
+    names.sort()
+    for (_, name) in names {
+        for row in noted("$root/$name") catch { Refusal.Unreadable | Refusal.UnsupportedSchema | Refusal.BadRecord => continue } { out.push(row.clone()) }
     }
     out
 }
