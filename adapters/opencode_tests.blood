@@ -145,6 +145,8 @@ test "one unreadable session keeps its content and does not stop the others" {
             assert rows(mut s)?[2] == "ses_root/root/system/synthetic/Newer work"
             assert rows(mut s)?[6] == "ses_side/root/user/original/Review the store"
             assert scan(mut s, source)? == Scan { unchanged: 1, gaps: want.gaps.clone() }
+            change(source, "UPDATE session_message SET data = '{\"text\":\"Fine\"}', seq = -1 WHERE id = 'msg_9'")?
+            assert scan(mut s, source)? == Scan { unchanged: 1, gaps: want.gaps.clone() }
         }?
     }
 }

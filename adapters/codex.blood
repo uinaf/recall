@@ -250,7 +250,12 @@ fn lineage_of(source: Option<std.json.Cursor>, thread_source: Option<str>, move 
     if source is .Some(value) {
         match value.kind()? {
             .Str => {}
-            .Object => if value.opt_field("subagent")? is .Some(_) { spawned = true },
+            .Object => if value.opt_field("subagent")? is .Some(agent) {
+                spawned = true
+                if parent is .None && agent.kind()? == .Object && agent.opt_field("thread_spawn")? is .Some(spawn) {
+                    parent = spawn.opt_str("parent_thread_id")?
+                }
+            },
             _ => { known = false }
         }
     }
@@ -311,7 +316,11 @@ fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, folder
             scan.lost += 1
             continue
         }
-        let cursor = "$HISTORY_READER ${std.json.encode(row_key(row, found[0])?)}"
+        let key = row_key(row, found[0]) catch { Refusal.BadRecord => {
+            scan.gap(id, .Malformed)
+            continue
+        }, _ => ? }
+        let cursor = "$HISTORY_READER ${std.json.encode(key)}"
         if before == cursor {
             scan.unchanged += 1
             continue
@@ -369,8 +378,15 @@ fn within(root: str, recorded: str) -> Option<str> needs { std.sys.Fs } fails { 
     let path = if recorded.starts_with("/") { recorded.clone() } else { "$root/$recorded" }
     for name in FOLDERS {
         let pieces = path.split("/$name/")
-        if pieces.len() != 2 { continue }
-        if real(pieces[0])? == root { return .Some("$root/$name/${pieces[1]}") }
+        let above = pieces[0].clone()
+        for i in 1..pieces.len() {
+            if real(above)? == root {
+                let below = pieces[i].clone()
+                for piece in pieces[i + 1..] { below.push("/$name/$piece") }
+                return .Some("$root/$name/$below")
+            }
+            above.push("/$name/${pieces[i]}")
+        }
     }
     .None
 }

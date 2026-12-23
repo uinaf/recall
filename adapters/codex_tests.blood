@@ -127,6 +127,42 @@ test "marks prompts from other threads and automations as synthetic" {
     }
 }
 
+test "finds the parent thread wherever the rollout names it" {
+    for (source, parent) in [
+        ("{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"p\"}}}", Option<str>.Some("p")),
+        ("{\"subagent\":\"review\"}", Option<str>.None),
+    ] {
+        let found = lineage_of(.Some(std.json.Cursor.new(std.bytes.of_str(source))), .None, .None)?
+        assert found.parent == parent
+        assert found.session == .Child
+    }
+}
+
+test "a home inside a folder named sessions still owns its threads" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut _s, home =>
+            let inner = std.sys.Fs.resolve(home)?
+            std.sys.Fs.make_dir_all("$inner/sessions/.codex")?
+            let root = "$inner/sessions/.codex"
+            assert within(root, "$root/sessions/2026/sessions/a.jsonl")? == .Some("$root/sessions/2026/sessions/a.jsonl")
+            assert within(root, "$root/archived_sessions/a.jsonl")? == .Some("$root/archived_sessions/a.jsonl")
+            assert within(root, "$inner/sessions/a.jsonl")? == .None
+            assert within(root, "$root/sessions/../a.jsonl")? == .None
+        }?
+    }
+}
+
+test "one unreadable history row does not stop the others" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            change("$home/state_5.sqlite", "UPDATE threads SET cwd = x'00' WHERE id LIKE '%1'")?
+            assert scan_home(mut s, home, CodexOptions { recover: true })? == Scan {
+                changed: 1, lost: 1, gaps: [Gap { session: LIVE, reason: .Malformed }],
+            }
+        }?
+    }
+}
+
 test "reads the older event layout" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>

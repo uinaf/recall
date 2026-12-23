@@ -48,7 +48,7 @@ pub fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan need
         let readable = true
         db.each(OPENCODE_MESSAGES, [.Text(native_id.clone())]) { move m =>
             messages.push(opencode_message(m, session.origin)?)
-        } catch { std.json.Bad { .. } => { readable = false }, _ => ? }
+        } catch { std.json.Bad { .. } => { readable = false }, Refusal.BadRecord => { readable = false }, _ => ? }
         if readable { scan.commit(mut s, session, messages, cursor)? } else { scan.gap(native_id, .Malformed) }
     }
     scan
