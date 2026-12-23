@@ -207,3 +207,14 @@ test "what the agent wrote never changes the prompts that a search finds" (seed:
         }?
     }
 }
+
+test "a caller does not find what was answered in its own conversation" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            answer(mut s, ["The harbour lights need SQLite."])?
+            assert said(mut s, demo(false), "harbour lights")? == [ASKED]
+            assert said(mut s, Scope { callers: [("codex", "s2")], ..demo(false) }, "harbour lights")? == []
+            assert said(mut s, Scope { callers: [("opencode", "s2")], ..demo(false) }, "harbour lights")? == [ASKED]
+        }?
+    }
+}

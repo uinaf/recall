@@ -85,6 +85,39 @@ test "notices a folder or a typed prompt that Antigravity records later" {
     }
 }
 
+test "a rewritten Antigravity conversation keeps the reply that it no longer has" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_antigravity() { mut s, home =>
+            let first = prompted(0, "One")
+            log(home, TALK, "$first${step(1, "PLANNER_RESPONSE", "Two", "")}")?
+            let _ = scan_brain(mut s, home)?
+            log(home, TALK, "$first${prompted(2, "Three")}${step(3, "PLANNER_RESPONSE", "Fo", "")}")?
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["One", "Two", "Three", "Fo"]
+            log(home, TALK, "$first${prompted(2, "Three")}${step(3, "PLANNER_RESPONSE", "Four", "")}")?
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["One", "Two", "Three", "Four"]
+            log(home, TALK, "$first${prompted(2, "Three")}${step(3, "PLANNER_RESPONSE", "Other", "")}")?
+            assert scan_brain(mut s, home)? == Scan { gaps: [Gap { session: TALK, reason: .Diverged }] }
+            assert bodies_of(mut s)? == ["One", "Two", "Three", "Four"]
+        }?
+    }
+}
+
+test "an Antigravity reply that was empty at first is filled in" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_antigravity() { mut s, home =>
+            let first = prompted(0, "One")
+            log(home, TALK, "$first${step(1, "PLANNER_RESPONSE", "", "")}${step(2, "GENERIC", "", "")}")?
+            let _ = scan_brain(mut s, home)?
+            assert bodies_of(mut s)? == ["One", "", ""]
+            log(home, TALK, "$first${step(1, "PLANNER_RESPONSE", "Two", "")}${step(2, "GENERIC", "", "")}")?
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            assert bodies_of(mut s)? == ["One", "Two", ""]
+        }?
+    }
+}
+
 test "refuses an Antigravity conversation behind a link, and misses its folder" {
     provide { sqlite.Native, std.sys.Host } {
         with_antigravity() { mut s, home =>

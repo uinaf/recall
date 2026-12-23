@@ -23,7 +23,7 @@ ORDER BY m.seq
 /// Copies every changed session of the OpenCode database at `path` into the current update of `s`.
 ///
 /// The whole scan reads one snapshot. What OpenCode deletes stays in the index, such as the messages
-/// that an undo removes.
+/// that an undo removes. They keep their places, because OpenCode can number a session again.
 priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, Refusal } {
     let db = open_source(path)?
     defer db.close()
@@ -64,12 +64,59 @@ priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan nee
         }
         let held = s.held(source_id, native_id)?
         if !held.native && !covers(session, messages, held) {
-            scan.keep(mut s, session, messages, held)?
+            scan.keep(session, messages, held)
             continue
         }
-        scan.commit(mut s, session, messages, cursor, !held.native)?
+        if held.native {
+            let old = s.messages(source_id, native_id)?
+            follow_imports(messages, mut old)
+            match join(messages, old, .Kept) {
+                .Whole => {}
+                .Joined(all) => { messages = all.clone() }
+                .Stays(reason) => { scan.gap(native_id, reason); continue }
+            }
+        }
+        scan.commit(mut s, session, messages, cursor)?
     }
     scan
+}
+
+/// Gives the `old` messages the new IDs that they got when OpenCode imported their session again. A
+/// message keeps its role and time, but its text can gain or lose the name of its author. A prompt
+/// that was typed here can also move by a few seconds.
+priv fn follow_imports(messages: [store.Message], mut old: Vec<store.Message>) {
+    let taken: Set<str> = Set.new()
+    for one in old { let _ = taken.insert(one.native_key.clone()) }
+    let live: Set<str> = Set.new()
+    for m in messages { let _ = live.insert(m.native_key.clone()) }
+    let fresh = [m.clone() for m in messages if !taken.contains(m.native_key)]
+    if fresh.is_empty() { return }
+    for likeness in [Likeness.Same, .Renamed, .Moved] {
+        for i in 0..old.len() {
+            if live.contains(old[i].native_key) { continue }
+            for m in fresh {
+                if taken.contains(m.native_key) || !likeness.holds(m, old[i]) { continue }
+                old[i].native_key = m.native_key.clone()
+                let _ = taken.insert(m.native_key.clone())
+                break
+            }
+        }
+    }
+}
+
+/// How a message that OpenCode imported again can resemble the old one, the surest first.
+@derive(Copy)
+priv enum Likeness { Same, Renamed, Moved }
+
+priv fn Likeness.holds(l: Likeness, now: store.Message, one: store.Message) -> bool {
+    if now.role != one.role { return false }
+    let .Some(at) = now.time_ms else { return false }
+    let .Some(was) = one.time_ms else { return false }
+    match l {
+        .Same => at == was && now.body == one.body,
+        .Renamed => at == was && (now.body.contains(one.body) || one.body.contains(now.body)),
+        .Moved => now.role == .User && now.body == one.body && at - was <= DRIFT_MS && was - at <= DRIFT_MS,
+    }
 }
 
 priv fn opencode_message(row: [sqlite.Value], session: contract.SessionOrigin) -> store.Message fails { std.json.Bad, Refusal } {
