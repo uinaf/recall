@@ -1,12 +1,12 @@
 namespace adapters
 
 /// An agent whose history recall can read. Its root is the absolute path of the OpenCode database,
-/// or of the Codex or Claude Code home.
+/// or of the home of another agent.
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")
-pub enum Provider { OpenCode, Codex, ClaudeCode }
+pub enum Provider { OpenCode, Codex, ClaudeCode, Antigravity }
 
-priv const PROVIDERS: [Provider; 3] = [.OpenCode, .Codex, .ClaudeCode]
+priv const PROVIDERS: [Provider; 4] = [.OpenCode, .Codex, .ClaudeCode, .Antigravity]
 
 /// What to read. An agent ignores the options that it has no use for.
 @derive(std.Eq, std.Show)
@@ -19,7 +19,7 @@ pub struct Options {
 
 /// The name that sources and replies use.
 pub fn Provider.name(p: Provider) -> str {
-    match p { .OpenCode => "opencode", .Codex => "codex", .ClaudeCode => "claude_code" }
+    match p { .OpenCode => "opencode", .Codex => "codex", .ClaudeCode => "claude_code", .Antigravity => "antigravity" }
 }
 
 pub fn Provider.from_name(name: str) -> Option<Provider> {
@@ -34,6 +34,7 @@ pub fn Provider.scan(p: Provider, mut s: store.Store, source_id: str, root: str,
         .OpenCode => scan_opencode(mut s, source_id, root)?,
         .Codex => scan_codex(mut s, source_id, root, options)?,
         .ClaudeCode => scan_claude(mut s, source_id, root)?,
+        .Antigravity => scan_antigravity(mut s, source_id, root)?,
     }
 }
 
@@ -43,6 +44,7 @@ pub fn Provider.sessions(p: Provider, root: str) -> Set<str> needs { sqlite.Nati
         .OpenCode => return opencode_sessions(root),
         .Codex => codex_files(root),
         .ClaudeCode => claude_files(root),
+        .Antigravity => antigravity_files(root),
     }
     let out: Set<str> = Set.new()
     for (id, _) in files { let _ = out.insert(id.clone()) }
@@ -54,9 +56,9 @@ pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } 
     let databases: Vec<str> = match p {
         .OpenCode => [root.clone()],
         .Codex => ["$root/state_5.sqlite", "$root/thread_history_1.sqlite"],
-        .ClaudeCode => [],
+        .ClaudeCode | .Antigravity => [],
     }
-    let files = match p { .OpenCode => [], .Codex => codex_files(root), .ClaudeCode => claude_files(root) }
+    let files = match p { .OpenCode => [], .Codex => codex_files(root), .ClaudeCode => claude_files(root), .Antigravity => antigravity_files(root) }
     let out = ""
     for path in databases {
         for one in [path.clone(), "$path-wal"] {

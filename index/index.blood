@@ -154,8 +154,7 @@ pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqli
     if oldest is .Some(ms) { .Stale(ms) } else { .Current }
 }
 
-priv const UNCOVERED: [(str, str); 4] = [
-    ("antigravity", ".gemini/antigravity-cli/brain"),
+priv const UNCOVERED: [(str, str); 3] = [
     ("cursor", ".cursor/projects"),
     ("grok", ".grok/sessions"),
     ("grok_bot", "Library/Application Support/Grok Bot"),

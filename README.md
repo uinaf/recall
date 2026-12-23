@@ -1,10 +1,10 @@
-![recall — find and cite local coding conversations.](https://uinaf.dev/og/banner/recall.png)
+<img src="assets/icon.png" width="128" height="128" alt="Recall">
 
 # recall
 
 An agent-first CLI for finding and citing local coding conversations.
 
-**Early development.** Recall reads OpenCode, Codex and Claude Code history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks the bundled skill and more agents.
+**Early development.** Recall reads OpenCode, Codex, Claude Code and Antigravity history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks the bundled skill and more agents.
 
 ## Use
 
