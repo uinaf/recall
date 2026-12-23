@@ -26,7 +26,7 @@ fn dump(mut s: Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, 
 
 fn found(mut s: Store, term: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let out: Vec<str> = []
-    for row in s.db.query("SELECT native_key FROM messages JOIN provenance ON message_id = id WHERE body LIKE '%' || ? || '%' ORDER BY session_id, ordinal", [.Text(term.clone())])? {
+    for row in s.db.query("SELECT native_key FROM messages WHERE body LIKE '%' || ? || '%' ORDER BY session_id, ordinal", [.Text(term.clone())])? {
         out.push(text(row[0])?)
     }
     out
@@ -40,7 +40,7 @@ fn bodies(mut s: Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error
 
 fn seed(mut s: Store) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     s.update() { mut s =>
-        s.put_source("local-1", "codex", "laptop", .Some("/home/demo"))?
+        s.put_source("local-1", "codex", .Some("/home/demo"))?
         s.replace_session(session("a", .None), [message("1", 0, "Keep the index local?"), message("2", 1, "And backups?")])?
         s.put_checkpoint("local-1", "a.jsonl", "120")?
     }?
@@ -83,7 +83,7 @@ test "a repeated scan writes only the generation, source, session and checkpoint
 fn edit_until(mut s: Store, stop: u64) needs { sqlite.Native } fails { sqlite.Error, Problem, Halt } {
     s.update() { mut s =>
         if stop == 0 { fail Halt { at: 0 } }
-        s.put_source("local-2", "opencode", "laptop-2", .None)?
+        s.put_source("local-2", "opencode", .None)?
         if stop == 1 { fail Halt { at: 1 } }
         s.replace_session(session("a", .None), [message("2", 0, "Changed backups"), message("3", 1, "New")])?
         if stop == 2 { fail Halt { at: 2 } }
@@ -213,13 +213,13 @@ test "a live message replaces its recovered copy under the same ID" {
             recovered.kind = .Recovered
             recovered.partial = true
             s.update() { mut s =>
-                s.put_source("local-1", "codex", "laptop", .None)?
+                s.put_source("local-1", "codex", .None)?
                 s.replace_session(session("a", .None), [recovered.clone()])?
             }?
             let id = message("1", 0, "").id(session("a", .None))
-            assert s.db.query("SELECT kind, partial FROM provenance WHERE message_id = ?", [.Text(id.clone())])? == [[.Text("recovered"), .Int(1)]]
+            assert s.db.query("SELECT kind, partial FROM messages WHERE id = ?", [.Text(id.clone())])? == [[.Text("recovered"), .Int(1)]]
             s.update() { mut s => s.replace_session(session("a", .None), [message("1", 0, "Whole")])? }?
-            assert s.db.query("SELECT kind, partial FROM provenance WHERE message_id = ?", [.Text(id.clone())])? == [[.Text("native"), .Int(0)]]
+            assert s.db.query("SELECT kind, partial FROM messages WHERE id = ?", [.Text(id.clone())])? == [[.Text("native"), .Int(0)]]
             assert found(mut s, "partial")? == []
             assert found(mut s, "whole")? == ["1"]
         }? }?
@@ -319,7 +319,7 @@ test "random edits, moves and deletions match a plain list" (seed: u64) {
     provide { sqlite.Native, std.sys.Host } {
         in_temp("model") { path => with_store(path) { mut s =>
             let state = seed + 1
-            s.update() { mut s => s.put_source("local-1", "codex", "laptop", .None)? }?
+            s.update() { mut s => s.put_source("local-1", "codex", .None)? }?
             for _ in 0..25 {
                 let model: Vec<Message> = []
                 let start = next(mut state, 10)
@@ -341,7 +341,7 @@ test "random edits, moves and deletions match a plain list" (seed: u64) {
 fn add_source(path: str) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError } {
     let s = Store.create(path)?
     defer s.close()
-    s.update() { mut s => s.put_source("a", "codex", "a", .None)? }?
+    s.update() { mut s => s.put_source("a", "codex", .None)? }?
 }
 
 test "a closed index can be read where nothing can be written" {

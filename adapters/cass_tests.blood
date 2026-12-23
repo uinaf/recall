@@ -32,7 +32,7 @@ test "copies a cass export under the IDs of live sessions" {
             assert is_cass(EXPORT)?
             assert !is_cass("fixtures/common/archive-v1.jsonl")?
             let .Some(copied) = copy_cass(mut s, EXPORT)? else { fail std.NotFound {} }
-            assert copied.counts == contract.Counts { source: 2, session: 4, message: 12, provenance: 12 }
+            assert copied.counts == contract.Counts { source: 2, session: 4, message: 12 }
             assert lines_of(mut s)? == expected()
             for row in s.ask("SELECT metadata FROM messages WHERE role = 'tool' ORDER BY ordinal", [])? {
                 let .Text(kept) = row[0].clone() else { fail std.NotFound {} }

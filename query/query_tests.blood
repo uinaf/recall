@@ -69,7 +69,7 @@ test "answers the worked example" {
 test "says when a source had only part of a message" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            change(mut s, "DELETE FROM provenance WHERE message_id = ? AND partial = 0", [.Text(REPLIED)])?
+            change(mut s, "UPDATE messages SET partial = 1 WHERE id = ?", [.Text(REPLIED)])?
             assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: true }
             assert read(mut s, demo(false), ASKED, false)? == .Shown { text: "Keep the index local?", truncated: false, partial: false }
         }?

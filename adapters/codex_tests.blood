@@ -40,7 +40,7 @@ fn archived(home: str, id: str) -> str { "$home/archived_sessions/rollout-2026-0
 
 fn scan_home(mut s: store.Store, home: str, options: Options) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     s.update() { mut s =>
-        s.put_source("local-1", "codex", "laptop", .Some(home.clone()))?
+        s.put_source("local-1", "codex", .Some(home.clone()))?
         Provider.Codex.scan(mut s, "local-1", home, options)?
     }?
 }
@@ -52,7 +52,7 @@ fn turns(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.
     s.each_record() { r =>
         match r {
             .Session { id, native_id, .. } => { sessions.insert(id.clone(), native_id[35..].clone()) }
-            .Provenance { message_id, kind, .. } => { kinds.insert(message_id.clone(), name(kind)) }
+            .Message { id, kind, .. } => { kinds.insert(id.clone(), name(kind)) }
             _ => {}
         }
     }?

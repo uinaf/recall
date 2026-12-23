@@ -7,7 +7,7 @@ priv const MIGRATIONS: [str; 1] = ["""
 CREATE TABLE state(only INTEGER PRIMARY KEY CHECK (only = 1), generation INTEGER NOT NULL) STRICT;
 INSERT INTO state VALUES (1, 0);
 CREATE TABLE sources(
-  id TEXT PRIMARY KEY, provider TEXT NOT NULL, namespace TEXT NOT NULL UNIQUE, root TEXT
+  id TEXT PRIMARY KEY, provider TEXT NOT NULL, root TEXT
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE scans(
   source_id TEXT PRIMARY KEY REFERENCES sources(id), read_ms INTEGER, complete_ms INTEGER,
@@ -22,17 +22,12 @@ CREATE INDEX sessions_workspace ON sessions(workspace);
 CREATE TABLE messages(
   key INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL REFERENCES sessions(id),
   ordinal INTEGER NOT NULL, role TEXT NOT NULL, origin TEXT NOT NULL, body TEXT NOT NULL,
-  time_ms INTEGER, metadata TEXT NOT NULL,
+  time_ms INTEGER, native_key TEXT NOT NULL, kind TEXT NOT NULL, partial INTEGER NOT NULL,
+  metadata TEXT NOT NULL,
   UNIQUE (session_id, ordinal)
 ) STRICT;
-CREATE TABLE provenance(
-  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, native_key TEXT NOT NULL,
-  kind TEXT NOT NULL, partial INTEGER NOT NULL,
-  PRIMARY KEY (message_id, native_key)
-) STRICT, WITHOUT ROWID;
 CREATE TABLE checkpoints(
   source_id TEXT NOT NULL REFERENCES sources(id), stream TEXT NOT NULL, cursor TEXT NOT NULL,
-  generation INTEGER NOT NULL,
   PRIMARY KEY (source_id, stream)
 ) STRICT, WITHOUT ROWID;
 """]

@@ -100,7 +100,8 @@ run read "$asked" --workspace /demo | grep -q '"snapshot":"20' || { echo "a stal
 run doctor | grep -q '"index":"stale".*"next":"recall index"' || { echo "doctor does not report a stale index" >&2; exit 1; }
 
 run index >/dev/null
-expect 4 "$refused" export "$home/archives"
+run export "$home/archives" | grep -q '"gaps":1}' || { echo "an export hides its gaps" >&2; exit 1; }
+rm -rf "$home/archives"
 thread 3 /elsewhere '"cli"' <<'END'
 user Keep the index local over there
 agent Only elsewhere.

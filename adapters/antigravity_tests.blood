@@ -35,7 +35,7 @@ INSERT INTO conversation_summaries VALUES ('$TALK', '["file:///demo/a%20b"]', ''
 
 fn scan_brain(mut s: store.Store, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     s.update() { mut s =>
-        s.put_source("local-1", "antigravity", "laptop", .Some(home.clone()))?
+        s.put_source("local-1", "antigravity", .Some(home.clone()))?
         Provider.Antigravity.scan(mut s, "local-1", home, Options {})?
     }?
 }

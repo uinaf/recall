@@ -7,6 +7,8 @@ pub enum Reason {
     OutOfOrder,
     Duplicate,
     BrokenReference,
+    /// An ID does not belong to the record that carries it.
+    WrongId,
     WrongCount,
     WrongDigest,
     Truncated,
@@ -19,18 +21,17 @@ pub struct ArchiveError { pub line: u64, pub reason: Reason }
 /// Checks archive records one at a time. Writers and readers share it, so a writer cannot produce
 /// an archive that a reader refuses.
 ///
-/// Records arrive as header, sources, sessions, messages, provenance, trailer. Sources and sessions
-/// ascend by ID, messages by session and ordinal, and provenance by message and native key.
+/// Records arrive as header, sources, sessions, messages, trailer. Sources and sessions ascend by ID,
+/// and messages by session and ordinal. Each ID must be the one that its record derives.
 pub struct Checker {
     priv line: u64
     priv rank: u64
     priv last: Key
     priv listed: Vec<str>
     priv sources: Set<str>
-    priv sessions: Set<str>
-    priv claimed: Set<str>
-    priv messages: Map<str, bool>
-    priv unproven: u64
+    /// The source and native ID of each session.
+    priv sessions: Map<str, (str, str)>
+    priv messages: Set<str>
     priv counts: Counts
     priv hash: std.crypto.Sha256
 }
@@ -42,11 +43,9 @@ pub fn Checker.new() -> Checker {
         last: key("", 0, ""),
         listed: [],
         sources: Set.new(),
-        sessions: Set.new(),
-        claimed: Set.new(),
-        messages: Map.new(),
-        unproven: 0,
-        counts: Counts { source: 0, session: 0, message: 0, provenance: 0 },
+        sessions: Map.new(),
+        messages: Set.new(),
+        counts: Counts { source: 0, session: 0, message: 0 },
         hash: std.crypto.Sha256.new(),
     }
 }
@@ -82,8 +81,7 @@ priv const HEADER: u64 = 1
 priv const SOURCE: u64 = 2
 priv const SESSION: u64 = 3
 priv const MESSAGE: u64 = 4
-priv const PROVENANCE: u64 = 5
-priv const TRAILER: u64 = 6
+priv const TRAILER: u64 = 5
 
 @derive(std.Eq, std.Ord)
 priv struct Key { first: str, second: u64, third: str }
@@ -126,42 +124,31 @@ priv fn Checker.accept(mut c: Checker, record: Record, text: str) fails { Archiv
             c.enter(HEADER, key("", 0, ""))?
             c.listed = sources.clone()
         }
-        .Source { id, r#namespace, .. } => {
+        .Source { id, .. } => {
             c.enter(SOURCE, key(id, 0, ""))?
             if c.listed.get_view(c.counts.source) is .Some(want) && want == id {} else { fail c.refuse(.BrokenReference) }
-            if !c.claimed.insert("source ${r#namespace}") { fail c.refuse(.Duplicate) }
             let _ = c.sources.insert(id.clone())
             c.counts.source += 1
         }
         .Session { id, source_id, native_id, .. } => {
             c.enter(SESSION, key(id, 0, ""))?
             if !c.sources.contains(source_id) { fail c.refuse(.BrokenReference) }
-            if !c.claimed.insert("session ${source_id.len()} $source_id $native_id") { fail c.refuse(.Duplicate) }
-            let _ = c.sessions.insert(id.clone())
+            if id != derive_id("s", [source_id.clone(), native_id.clone()]) { fail c.refuse(.WrongId) }
+            c.sessions.insert(id.clone(), (source_id.clone(), native_id.clone()))
             c.counts.session += 1
         }
-        .Message { id, session_id, ordinal, .. } => {
+        .Message { id, session_id, ordinal, native_key, .. } => {
             c.enter(MESSAGE, key(session_id, ordinal, ""))?
-            if !c.sessions.contains(session_id) { fail c.refuse(.BrokenReference) }
-            if c.messages.contains(id) { fail c.refuse(.Duplicate) }
-            c.messages.insert(id.clone(), false)
-            c.unproven += 1
+            let .Some(owner) = c.sessions.get_view(session_id) else { fail c.refuse(.BrokenReference) }
+            if id != derive_id("m", [owner.0.clone(), owner.1.clone(), native_key.clone()]) { fail c.refuse(.WrongId) }
+            if !c.messages.insert(id.clone()) { fail c.refuse(.Duplicate) }
             c.counts.message += 1
-        }
-        .Provenance { message_id, native_key, .. } => {
-            c.enter(PROVENANCE, key(message_id, 0, native_key))?
-            let .Some(proven) = c.messages.lookup(message_id) else { fail c.refuse(.BrokenReference) }
-            if !proven {
-                c.messages.insert(message_id.clone(), true)
-                c.unproven -= 1
-            }
-            c.counts.provenance += 1
         }
         .Trailer { counts, sha256 } => {
             c.enter(TRAILER, key("", 0, ""))?
             if counts != c.counts { fail c.refuse(.WrongCount) }
             if sha256 != c.digest() { fail c.refuse(.WrongDigest) }
-            if c.counts.source != c.listed.len() || c.unproven > 0 { fail c.refuse(.BrokenReference) }
+            if c.counts.source != c.listed.len() { fail c.refuse(.BrokenReference) }
         }
     }
     c.hash.update(std.bytes.of_str(text))

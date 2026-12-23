@@ -80,13 +80,13 @@ pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Nativ
         if largest.lookup(key) is .Some(other) && (sizes.lookup(other) ?? 0) >= (sizes.lookup(t.id) ?? 0) { continue }
         largest.insert(key, t.id)
     }
-    let counts = contract.Counts { source: 0, session: 0, message: 0, provenance: 0 }
+    let counts = contract.Counts { source: 0, session: 0, message: 0 }
     let sources: Set<str> = Set.new()
     for t in talks {
         if (largest.lookup("${t.provider}/${t.native_id}") ?? t.id) != t.id { continue }
         let source_id = "${t.provider}-cass-$archive"
         if sources.insert(source_id.clone()) {
-            s.put_source(source_id, t.provider.split("@")[0], source_id, .None)?
+            s.put_source(source_id, t.provider.split("@")[0], .None)?
             counts.source += 1
         }
         let messages = cass_messages(mut s, t)?
@@ -95,7 +95,6 @@ pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Nativ
         }, messages)?
         counts.session += 1
         counts.message += messages.len()
-        counts.provenance += messages.len()
     }
     let _ = s.ask("DROP TABLE temp.cass", [])?
     CassCopy { counts, sha256 }

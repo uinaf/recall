@@ -225,7 +225,9 @@ priv fn skill_command(args: [str]) -> str needs { std.sys.Env, std.sys.Fs, std.s
 }
 
 priv fn archived(r: archive.Receipt) -> str {
-    std.json.encode(contract.ArchiveReply { path: r.path.clone(), sha256: r.sha256.clone(), counts: r.counts })
+    std.json.encode(contract.ArchiveReply {
+        path: r.path.clone(), sha256: r.sha256.clone(), counts: r.counts, gaps: if r.gaps > 0 { .Some(r.gaps) } else { .None },
+    })
 }
 
 priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
@@ -235,7 +237,7 @@ priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
 
 priv fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
     let (code, text): (contract.Code, str) = match why {
-        .Incomplete => (.IncompleteIndex, "a source has gaps or was never read"),
+        .Incomplete => (.IncompleteIndex, "a source was never read"),
         .Busy => (.Internal, "another export is running"),
         .InUse => (.InvalidInput, "the destination already holds history"),
         .Empty => (.InvalidArchive, "the archive has no messages"),

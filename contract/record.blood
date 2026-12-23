@@ -22,18 +22,18 @@ pub enum Role { User, Assistant, System, Tool }
 /// `Native` came from the provider's own live record. `Recovered` came from a fallback reader.
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")
-pub enum ProvenanceKind { Native, Recovered }
+pub enum Kind { Native, Recovered }
 
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
-pub struct Counts { pub source: u64, pub session: u64, pub message: u64, pub provenance: u64 }
+pub struct Counts { pub source: u64, pub session: u64, pub message: u64 }
 
 /// One archive line. Local roots, cursors and row numbers never appear in an archive.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
 pub enum Record {
     Header { v: u32, generation: u64, sources: Vec<str> },
-    Source { id: str, provider: str, r#namespace: str },
+    Source { id: str, provider: str },
     Session {
         id: str,
         source_id: str,
@@ -50,9 +50,11 @@ pub enum Record {
         origin: MessageOrigin,
         body: str,
         time_ms: Option<i64>,
+        native_key: str,
+        kind: Kind,
+        partial: bool,
         @std.Json(raw) metadata: str,
     },
-    Provenance { message_id: str, native_key: str, kind: ProvenanceKind, partial: bool },
     Trailer { counts: Counts, sha256: str },
 }
 

@@ -48,7 +48,8 @@ recall restore ~/recall-archives/recall-000001.jsonl --to ~/recall-restored
 RECALL_HOME=~/recall-restored recall doctor
 ```
 
-- Export refuses an index with gaps. It keeps the newest two good archives, and never deletes a damaged one.
+- Export works with conversations that could not be read. Its reply counts them as `gaps`, and the archive has what the index knew before.
+- Export keeps the newest two good archives, and never deletes a damaged one.
 - Restore only fills a new index. It never changes the files that the agents own.
 - Restore also reads a file from `cass archive export`. Cass shortened and redacted some text, so those messages are marked partial. A later `recall index` replaces every session whose original still exists.
 - Archives are plain text that only you can read. Encrypt them before they leave the machine.
