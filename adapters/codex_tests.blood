@@ -443,6 +443,7 @@ test "takes only what the user wrote from a sent message" {
         "Warning: Your account was flagged for potentially high-risk cyber activity",
     ] { assert thread_of(sent_as(1, "user", "\n$start more"))? == [] }
     assert thread_of(sent_as(1, "user", " \n"))? == []
+    assert thread_of("{\"ordinal\":1,\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"text\":\"Plain\"}}\n")? == ["user: Plain"]
 }
 
 test "stores one spelling of a folder and reports a thread without one" {
