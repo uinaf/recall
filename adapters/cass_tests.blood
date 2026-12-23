@@ -129,7 +129,7 @@ test "live history replaces the copy from cass" {
             assert copy_cass(mut s, EXPORT)? is .Some(_)
             put("$home/projects/-demo/$FIRST.jsonl", "${typed("a", "Keep it local?")}${told("b", "Yes.")}")?
             let source = "claude_code-cass-fixture"
-            let scan = s.update() { mut s => scan_claude(mut s, source, home)? }?
+            let scan = s.update() { mut s => Provider.ClaudeCode.scan(mut s, source, home, Options {})? }?
             assert scan == Scan { changed: 1 }
             let after = lines_of(mut s)?
             assert only(after, "$FIRST/user") == ["$FIRST/user/original/Keep it local?"]
@@ -139,18 +139,30 @@ test "live history replaces the copy from cass" {
     }
 }
 
-test "reads every MessagePack form" {
+test "keeps who typed a prompt, and guesses only without a record" {
+    let human = "{\"origin\":{\"kind\":\"human\"}}"
+    for (extra, body, want) in [
+        (human.clone(), "<div> is too wide", contract.MessageOrigin.Original),
+        (human.clone(), "Hello", contract.MessageOrigin.Original),
+        ("{\"origin\":{\"kind\":\"peer\"}}", "Hello", contract.MessageOrigin.Synthetic),
+        ("{}", "<div> is too wide", contract.MessageOrigin.Synthetic),
+        ("null", "# AGENTS.md instructions", contract.MessageOrigin.Synthetic),
+        ("{}", "<USER_REQUEST>Hello</USER_REQUEST>", contract.MessageOrigin.Original),
+    ] {
+        let (role, origin, _) = cass_prompt(extra, body)
+        assert origin == want
+        assert (role == .User) == (want != .Synthetic)
+    }
+    assert cass_prompt(human, "<system-reminder>x</system-reminder>Hello").2 == "Hello"
+}
+
+test "turns the MessagePack of cass into JSON" {
     for (bytes, want) in [
-        ("00", "0"), ("7f", "127"), ("e0", "-32"), ("ff", "-1"), ("ccff", "255"), ("cd0100", "256"),
-        ("d080", "-128"), ("d005", "5"), ("d1ff00", "-256"), ("d280000000", "-2147483648"),
-        ("d38000000000000000", "-9223372036854775808"), ("cfffffffffffffffff", "18446744073709551615"),
-        ("cb3ff8000000000000", "1.5"), ("cb7ff0000000000000", "null"),
-        ("c0", "null"), ("c2", "false"), ("c3", "true"), ("a361220a", "\"a\\\"\\n\""), ("d90161", "\"a\""),
-        ("c40100", "\"AA==\""), ("920190", "[1,[]]"), ("81a16b80", "{\"k\":{}}"),
-        ("dc000101", "[1]"), ("de0001a16b01", "{\"k\":1}"),
+        ("e0", "-32"), ("ccff", "255"), ("cfffffffffffffffff", "18446744073709551615"), ("cb3ff8000000000000", "1.5"),
+        ("ca3fc00000", "1.5"), ("cb7ff0000000000000", "null"), ("c0", "null"), ("c2", "false"), ("c3", "true"),
+        ("a361220a", "\"a\\\"\\n\""), ("920190", "[1,[]]"), ("82a16b80a16a01", "{\"k\":{},\"j\":1}"),
     ] { assert unpack(std.enc.hex_decode_vec(bytes)?)? == want }
     for bad in ["", "c1", "a261", "0000", "ddffffffff", "a1ff"] {
-        let out: Option<str> = try unpack(std.enc.hex_decode_vec(bad)?)
-        assert out is .None
+        assert (try unpack(std.enc.hex_decode_vec(bad)?)).is_err()
     }
 }

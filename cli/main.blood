@@ -272,12 +272,7 @@ priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, st
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
     let s = store.Store.create("$dir/index.db")?
     defer s.close()
-    if !adapters.is_cass(path)? { return archive.restore(mut s, path)? }
-    let copied = s.update() { mut s =>
-        if !s.sources()?.is_empty() { fail archive.Refusal.InUse }
-        adapters.scan_cass(mut s, path)?
-    }?
-    archive.Receipt { path: path.clone(), counts: copied.counts, sha256: copied.sha256 }
+    archive.restore(mut s, path)?
 }
 
 priv fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }

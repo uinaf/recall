@@ -95,7 +95,10 @@ priv fn scan(path: str, visit: |contract.Record| -> () fails E) -> Receipt needs
 
 /// Fills the index in `s` from `path`. The index must not hold any source. A bad archive leaves it
 /// unchanged, because its records and the check of its last line share one update.
+///
+/// `path` can also be what `cass archive export` wrote.
 pub fn restore(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
+    if adapters.is_cass(path)? { return restore_cass(mut s, path)? }
     let before = std.crypto.Sha256.new()
     let receipt = s.update() { mut s =>
         if !s.sources()?.is_empty() { fail .InUse }
@@ -108,6 +111,16 @@ pub fn restore(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, 
     s.each_record() { r => content(mut after, r) }?
     if before.finish() != after.finish() { fail store.Problem.Corrupt }
     receipt
+}
+
+priv fn restore_cass(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
+    let copied = s.update() { mut s =>
+        if !s.sources()?.is_empty() { fail .InUse }
+        let copied = adapters.scan_cass(mut s, path)?
+        if copied.counts.message == 0 { fail .Empty }
+        copied
+    }?
+    Receipt { path: path.clone(), counts: copied.counts, sha256: copied.sha256 }
 }
 
 /// Everything except the generation, which belongs to the index that wrote it.
