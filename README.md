@@ -50,11 +50,16 @@ every command.
 
 ## Back up
 
-Agents delete old transcripts. Recall keeps what it has read, and an archive can
-rebuild the index on another machine:
+Agents delete old transcripts. Recall keeps what it has read. Export it to an
+archive:
 
 ```sh
 recall export ~/recall-archives
+```
+
+On a new machine, restore the archive before the first `recall index`:
+
+```sh
 recall restore ~/recall-archives/recall-000001.jsonl --to ~/.local/share/recall
 ```
 
