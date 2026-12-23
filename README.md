@@ -4,7 +4,7 @@
 
 An agent-first CLI for finding and citing local coding conversations.
 
-**Early development.** Recall reads OpenCode, Codex, Claude Code and Antigravity history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks the bundled skill and more agents.
+**Early development.** Recall reads OpenCode, Codex, Claude Code and Antigravity history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks more agents.
 
 ## Use
 
@@ -23,6 +23,18 @@ recall read m7 --workspace "$PWD" --reply
 - A reply with a `snapshot` time may miss anything newer than that time.
 - `recall doctor` shows what the index covers and which agents it cannot read.
 - Replies are JSON on standard output. `recall --help` lists every option.
+
+## Teach your agent
+
+The bundled skill tells an agent when to look something up and how to cite it.
+
+```sh
+recall skill                    # print the skill
+recall skill claude             # show the state of the installed copy
+recall skill claude --install   # write it
+```
+
+Use `codex` or `opencode` in the same way. Install never replaces your own edits or another skill with that name.
 
 ## Archives
 

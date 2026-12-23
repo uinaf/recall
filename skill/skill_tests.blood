@@ -1,0 +1,50 @@
+namespace skill
+
+fn with_path(body: |str| -> () fails E) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-skill")?
+    defer { dir.close() ?? () }
+    body(dir.join("skills/recall/SKILL.md")?)?
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+test "installs once, updates its own copy and keeps edits" {
+    provide { std.sys.Host } {
+        with_path() { path =>
+            assert inspect(path)? == .Absent
+            assert !std.sys.Fs.exists(path)?
+            assert install(path)? == .Current
+            assert std.sys.Fs.read_text(path)? == file()
+            assert install(path)? == .Current
+            let older = "An older skill\n"
+            write(path, "$older\n${seal(older)}")?
+            assert inspect(path)? == .Outdated
+            assert install(path)? == .Current
+            for edited in [file().replace("Search once", "Search twice"), "${file()}Mine\n"] {
+                write(path, edited)?
+                assert install(path)? == .Edited
+                assert std.sys.Fs.read_text(path)? == edited
+            }
+        }?
+    }
+}
+
+test "leaves anything it did not write alone" {
+    provide { std.sys.Host } {
+        with_path() { path =>
+            let folder = path[..path.len() - 9]
+            std.sys.Fs.make_dir_all(folder)?
+            assert inspect(path)? == .Absent
+            write("$folder/notes.md", "Mine")?
+            assert install(path)? == .Unmanaged
+            assert !std.sys.Fs.exists(path)?
+            for text in ["", TEXT, "---\nname: recall\n---\n"] {
+                write(path, text)?
+                assert install(path)? == .Unmanaged
+                assert std.sys.Fs.read_text(path)? == text
+            }
+        }?
+    }
+}

@@ -10,6 +10,7 @@ usage: recall search --workspace DIR [--all] < keywords
        recall export DIR
        recall verify FILE
        recall restore FILE --to DIR
+       recall skill [AGENT [--install]]
        recall --version
 
 DIR is an absolute path. Search reads 1 to 12 keywords from standard input.
@@ -18,7 +19,11 @@ threads whose transcript is gone, from the Codex history database.
 
 Lookups never write. Export adds a checked archive to DIR and keeps the newest two. Restore fills
 a new index in DIR, which RECALL_HOME then selects. It also reads what `cass archive export` wrote.
-Replies are JSON on standard output.
+
+Skill prints the agent skill. With AGENT (claude, codex or opencode) it shows the state of the
+installed copy, and --install writes it. Your own edits and other skills stay untouched.
+
+Other replies are JSON on standard output.
 """
 
 /// A failed command, as the reply that reports it.
@@ -58,6 +63,7 @@ priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys
         if args.len() != 1 && !recover { fail Failed { code: .InvalidInput } }
         return build(recover)?
     }
+    if args[0] == "skill" { return skill_command(args[1..])? }
     if args[0] == "export" && args.len() == 2 { return export(args[1])? }
     if args[0] == "verify" && args.len() == 2 { return verify(args[1])? }
     if args[0] == "restore" && args.len() == 4 && args[2] == "--to" { return restore(args[1], args[3])? }
@@ -147,6 +153,12 @@ priv fn set_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     fallback.clone()
 }
 
+/// The absolute folder that the variable `name` holds, or `below` in the home folder.
+priv fn folder_at(name: str, below: str) -> str needs { std.sys.Env } fails { Failed } {
+    if std.sys.Env.var(name) is .Some(dir) && dir.starts_with("/") { return dir }
+    "${home()?}/$below"
+}
+
 /// Where each agent keeps its history by default.
 priv fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails { Failed } {
     let base = home()?
@@ -185,6 +197,26 @@ priv fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sy
         fail Failed { code: .Internal, next: .Some("recall doctor") }
     }
     doctor()?
+}
+
+priv fn skill_command(args: [str]) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if args.is_empty() { return skill.TEXT.trim_end().clone() }
+    let install = args.len() == 2 && args[1] == "--install"
+    if args.len() > 1 && !install { fail Failed { code: .InvalidInput } }
+    let folder = match args[0] {
+        "claude" => folder_at("CLAUDE_CONFIG_DIR", ".claude")?,
+        "codex" => "${home()?}/.agents",
+        "opencode" => "${folder_at("XDG_CONFIG_HOME", ".config")?}/opencode",
+        _ => fail Failed { code: .InvalidInput },
+    }
+    let path = "$folder/skills/recall/SKILL.md"
+    let state = try { if install { skill.install(path)? } else { skill.inspect(path)? } } catch { std.sys.IoError { kind, path } => fail blocked(kind, path) }
+    if install && state != .Current {
+        std.sys.Stdio.eprintln("$path is $state")
+        fail Failed { code: .Conflict }
+    }
+    let next: Option<str> = if state == .Absent || state == .Outdated { .Some("recall skill ${args[0]} --install") } else { .None }
+    std.json.encode(contract.SkillReply { path, state, next })
 }
 
 priv fn archived(r: archive.Receipt) -> str {
