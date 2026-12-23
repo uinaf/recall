@@ -327,3 +327,20 @@ test "random edits, moves and deletions match a plain list" (seed: u64) {
         }? }?
     }
 }
+
+fn add_source(path: str) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError } {
+    let s = Store.create(path)?
+    defer s.close()
+    s.update() { mut s => s.put_source("a", "codex", "a", .None)? }?
+}
+
+test "a closed index can be read where nothing can be written" {
+    provide { sqlite.Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("recall-store")?
+        defer { dir.close() ?? () }
+        let path = dir.join("index.db")?
+        add_source(path)?
+        assert std.sys.Fs.stat("$path-wal")?.len == 0
+        assert std.sys.Fs.exists("$path-shm")?
+    }
+}

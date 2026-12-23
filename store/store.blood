@@ -60,6 +60,7 @@ pub fn Store.create(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fail
     migrate(mut db)?
     let _ = committed(mut db)?
     let _ = db.query("PRAGMA journal_mode = WAL", [])?
+    db.persist_log()?
     Store { db: move db, updating: false }
 }
 
@@ -77,6 +78,7 @@ pub fn Store.open(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fails 
     if version < 0 { fail .Corrupt }
     if version < MIGRATIONS.len().to_i64() { fail .Missing }
     let _ = committed(mut db)?
+    db.exec("PRAGMA temp_store = MEMORY")?
     Store { db: move db, updating: false }
 }
 

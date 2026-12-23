@@ -45,6 +45,15 @@ pub fn Db.open(path: str, mode: Mode) -> Db needs { Native } fails { Error } {
     Db { raw }
 }
 
+/// Keeps the write-ahead log and its index on disk after the last writer closes, emptied. A reader
+/// that may not write to the folder needs both.
+pub fn Db.persist_log(mut db: Db) needs { Native } fails { Error } {
+    let on: i32 = 1
+    let code = provide { std.mem.Arena } { Native.file_control(db.raw, c_text("main")?, FCNTL_PERSIST_WAL, mut on) }
+    if code != 0 { fail Error { code, message: text_of(Native.errstr(code)) } }
+    let _ = db.query("PRAGMA journal_size_limit = 0", [])?
+}
+
 pub fn Db.close(move db: Db) needs { Native } {
     let Db { raw } = move db
     let code = Native.close(raw)

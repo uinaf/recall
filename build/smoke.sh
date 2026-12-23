@@ -3,7 +3,7 @@ set -eu
 
 bin=$1
 home=$(mktemp -d)
-trap 'rm -rf "$home"' EXIT
+trap 'chmod -R u+w "$home"; rm -rf "$home"' EXIT
 home=$(cd "$home" && pwd -P)
 
 run() { env -i HOME="$home" "$bin" "$@" 2>"$home/stderr"; }
@@ -70,6 +70,11 @@ expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" rea
 expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo/ --reply
 echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\"}]}" search --workspace /demo
 echo 'child' | expect 0 '{"v":1,"results":[]}' search --workspace /demo
+
+chmod -R a-w "$home/.local"
+expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo --reply
+[ -n "$(find_id 'index local' /demo)" ] || { echo "a read-only folder blocks search" >&2; exit 1; }
+chmod -R u+w "$home/.local"
 
 child=$(find_id child /demo --all)
 [ -n "$child" ]
