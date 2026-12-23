@@ -44,7 +44,8 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
         return .Yes
     }
     if messages.is_empty() { return .Empty }
-    scan.commit(mut s, session, messages, "${file.len} ${sample(bytes[..file.len])}$state")?
+    let len = if bytes.len() < file.len { bytes.len() } else { file.len }
+    scan.commit(mut s, session, messages, "$len ${sample(bytes[..len])}$state")?
     .Yes
 }
 

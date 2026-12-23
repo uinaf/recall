@@ -60,7 +60,10 @@ priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan nee
         } else { true }
         if readable && before.is_empty() {
             let held = s.held(source_id, native_id)?
-            if !covers(session, messages, held) {
+            let keys: Set<str> = Set.new()
+            for m in messages { let _ = keys.insert(m.native_key.clone()) }
+            let whole = !held.native || s.message_keys(source_id, native_id)?.all() { key => keys.contains(key) }
+            if !whole || !covers(session, messages, held) {
                 scan.keep(mut s, session, messages, held)?
                 continue
             }

@@ -189,6 +189,23 @@ test "a restored transcript gives way only to one that has all of it" {
     }
 }
 
+test "a transcript may shrink between the look at it and the reading" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let path = "$home/projects/-demo/$FIRST.jsonl"
+            put(path, typed("a", "One"))?
+            let stat = std.sys.Fs.lstat(path)?
+            let file = Transcript { path, id: FIRST, parent: .None, len: stat.len + 100, modified: stat.modified.ns }
+            let scan = Scan {}
+            s.update() { mut s =>
+                s.put_source("local-1", "claude_code", .None)?
+                let _ = scan.transcript(mut s, "local-1", CLAUDE_READER, file) { bytes => (try parse_transcript(bytes, "local-1", file)).ok() }?
+            }?
+            assert scan == Scan { changed: 1 }
+        }?
+    }
+}
+
 test "a rewritten transcript does not replace what it no longer has" {
     provide { sqlite.Native, std.sys.Host } {
         with_claude() { mut s, home =>

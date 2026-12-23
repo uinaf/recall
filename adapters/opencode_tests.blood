@@ -69,6 +69,19 @@ test "follows a deletion, but not in a restored session" {
     }
 }
 
+test "a restored session keeps a reply that OpenCode no longer has" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            let _ = scan(mut s, source)?
+            let before = rows(mut s)?
+            s.update() { mut s => s.put_checkpoint("local-1", "ses_root", "")? }?
+            change(source, "DELETE FROM session_message WHERE id = (SELECT id FROM session_message WHERE session_id = 'ses_root' AND type = 'assistant' ORDER BY seq LIMIT 1)")?
+            assert scan(mut s, source)? == Scan { unchanged: 1, gaps: [Gap { session: "ses_root", reason: .Shrunk }] }
+            assert rows(mut s)? == before
+        }?
+    }
+}
+
 test "separates typed prompts from injected text" {
     provide { sqlite.Native, std.sys.Host } {
         with_source() { mut s, source =>
