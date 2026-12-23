@@ -153,6 +153,18 @@ grep -q '"reason":"unreadable"' "$home/reply" || { cat "$home/reply" >&2; exit 1
 if grep -q '"next"' "$home/reply"; then echo "doctor repeats advice without access" >&2; exit 1; fi
 broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores restored folder access" >&2; exit 1; }
 
+mkdir -p "$home/pipes/.local/share/opencode" "$home/pipes/.gemini/antigravity-cli/brain"
+mkfifo "$home/pipes/.local/share/opencode/opencode.db" "$home/pipes/.gemini/antigravity-cli/history.jsonl"
+env -i HOME="$home/pipes" "$bin" index >"$home/reply" 2>/dev/null &
+waiting=$!
+tries=0
+while kill -0 "$waiting" 2>/dev/null; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 100 ]; then kill "$waiting"; echo "a named pipe hangs the run" >&2; exit 1; fi
+  sleep 0.1
+done
+[ "$(grep -o '"reason":"unreadable"' "$home/reply" | wc -l | tr -d ' ')" = 2 ] || { cat "$home/reply" >&2; exit 1; }
+
 mkdir "$home/clean"
 clean() { env -i HOME="$home/clean" "$bin" "$@"; }
 clean restore "$file" --to "$home/clean/.local/share/recall" >/dev/null

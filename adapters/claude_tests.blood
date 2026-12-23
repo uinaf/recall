@@ -123,7 +123,7 @@ test "keeps tool calls and marks large images" {
                 said("user", "a", "", "[{\"type\":\"text\",\"text\":\"See\"},$image]"),
                 said("assistant", "b", "", "[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"zz\"}]"),
                 said("assistant", "c", "", "[{\"type\":\"thinking\",\"thinking\":\"Hm\",\"signature\":\"zz\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Read\",\"input\":{}}]"),
-                said("user", "d", "", "[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"is_error\":true,\"content\":[{\"type\":\"text\",\"text\":\"ok\"},$image]}]"),
+                said("user", "d", "", "[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"is_error\":true,\"content\":[{\"type\":\"text\",\"text\":\"ok\"},$image,{\"type\":\"redacted_thinking\"}]}]"),
                 said("assistant", "e", "\"isApiErrorMessage\":true,", "[{\"type\":\"text\",\"text\":\"API Error\"}]"),
                 told("e", "Repeated"),
             ] { all.push(one) }

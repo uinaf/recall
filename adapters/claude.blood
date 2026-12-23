@@ -1,7 +1,7 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-priv const CLAUDE_READER: str = "claude-2"
+priv const CLAUDE_READER: str = "claude-3"
 
 /// Larger embedded files are left out of the index. A marker keeps their type and size.
 priv const MAX_EMBEDDED: u64 = 4096
@@ -200,8 +200,10 @@ priv fn part_json(part: std.json.Cursor, name: str) -> str fails { std.json.Bad,
             if raw.len() <= MAX_EMBEDDED || content.kind()? != .Array { return utf8(raw)? }
             let items = ""
             while content.next_elem()? is .Some(item) {
+                let kept = part_json(item, item.str_or("type", "")?)?
+                if kept.is_empty() { continue }
                 if !items.is_empty() { items.push(",") }
-                items.push(part_json(item, item.str_or("type", "")?)?)
+                items.push(kept)
             }
             let failed = if part.bool_or("is_error", false)? { "\"is_error\":true," } else { "" }
             "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(part.str_or("tool_use_id", "")?)},$failed\"content\":[$items]}"

@@ -60,6 +60,7 @@ pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Nativ
             }
             "messages" => {
                 let extra = if row.text("extra_json")?.is_empty() { row.at("extra_bin")? } else { row.at("extra_json")? }
+                if row.int("idx")? < 0 { fail contract.ArchiveError { line: row.line, reason: .Malformed } }
                 let _ = s.ask("INSERT INTO temp.cass VALUES (?, ?, ?, ?, ?, ?)", [
                     .Int(row.int("conversation_id")?), .Int(row.int("idx")?), .Text(row.text("role")?), row.at("created_at")?,
                     .Text(row.text("content")?), extra,
@@ -126,10 +127,13 @@ priv fn cass_messages(mut s: store.Store, talk: CassTalk) -> Vec<store.Message> 
             _ => (.System, .Synthetic, said.clone()),
         }
         let kept = if role == .Tool { "\"content\":${std.json.encode(said)}," } else { "" }
+        let start = "{\"cass\":{\"role\":${std.json.encode(name)},$kept\"extra\":"
+        let metadata = "$start$extra}}"
+        if !contract.is_metadata(metadata) { metadata = "$start${std.json.encode(extra)}}}" }
         out.push(store.Message {
             native_key: "cass-$place", ordinal: place, role, origin, body,
             time_ms: match row[2] { .Int(ms) => .Some(ms), _ => .None },
-            metadata: "{\"cass\":{\"role\":${std.json.encode(name)},$kept\"extra\":$extra}}", kind: .Recovered, partial: true,
+            metadata, kind: .Recovered, partial: true,
         })
     }
     out

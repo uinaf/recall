@@ -368,7 +368,7 @@ priv fn read(within: query.Scope, id: str, reply: bool) -> str needs { sqlite.Na
 
 priv fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     let out = contract.DoctorReply {
-        index: .Missing, sources: [], uncovered: index.uncovered(home()?) ?? [], next: .Some("recall index"),
+        index: .Missing, sources: [], uncovered: index.uncovered(home()?), next: .Some("recall index"),
     }
     let path = "${data_dir()?}/index.db"
     let s = store.Store.open(path) catch {

@@ -367,6 +367,21 @@ test "recovery refuses a thread whose rollout has another ID" {
     }
 }
 
+test "refuses only the thread that no archive can hold" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_home() { mut s, home =>
+            let deep = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Deep\",\"more\":${"[".repeat(126)}${"]".repeat(126)}}}\n"
+            for bad in [asked(9223372036854775808, "i1", "Too far"), deep] {
+                put(rollout(home, CHILD), "${meta(CHILD, "")}$bad")?
+                put(rollout(home, LIVE), live())?
+                let found = scan_home(mut s, home, Options {})?
+                assert found.gaps == [Gap { session: CHILD, reason: .Malformed }]
+                assert turns(mut s)? == native()
+            }
+        }?
+    }
+}
+
 test "exclusions hold for live and recovered threads through an alias" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>
