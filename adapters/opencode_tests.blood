@@ -107,6 +107,12 @@ test "follows edits, removals and moves, and keeps deleted sessions" {
             change(source, "UPDATE session_message SET data = '{\"text\":\"Edited\"}', time_updated = 901 WHERE id = 'msg_9'")?
             assert scan(mut s, source)?.changed == 1
             assert rows(mut s)?[6] == "ses_side/root/user/original/Edited"
+            change(source, "UPDATE session_part SET data = '{\"type\":\"text\",\"text\":\"Use files.\"}', time_updated = 902 WHERE message_id = 'msg_4' AND ordinal = 2")?
+            assert scan(mut s, source)?.changed == 1
+            assert rows(mut s)?[1] == "ses_root/root/assistant/original/Yes.\n\nUse files."
+            change(source, "DELETE FROM session_part WHERE message_id = 'msg_4' AND ordinal = 0")?
+            assert scan(mut s, source)?.changed == 1
+            assert rows(mut s)?[1] == "ses_root/root/assistant/original/Use files."
             change(source, "DELETE FROM session_message WHERE id = 'msg_3'")?
             assert scan(mut s, source)?.changed == 1
             assert rows(mut s)?.len() == 6

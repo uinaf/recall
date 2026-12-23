@@ -17,9 +17,11 @@ pub struct Scan { pub changed: u64, pub unchanged: u64, pub collided: Vec<str> }
 const OPENCODE_READER: i64 = 1
 
 const OPENCODE_SESSIONS: str = """
-SELECT s.id, s.directory, s.parent_id,
-  json_array(?, s.directory, s.parent_id, count(m.id), max(m.time_updated), max(m.seq))
-FROM session_v2 s LEFT JOIN session_message m ON m.session_id = s.id GROUP BY s.id ORDER BY s.id
+SELECT s.id, s.directory, s.parent_id, json_array(?, s.directory, s.parent_id, m.n, m.edited, m.seq, p.n, p.edited)
+FROM session_v2 s
+LEFT JOIN (SELECT session_id, count(*) n, max(time_updated) edited, max(seq) seq FROM session_message GROUP BY 1) m ON m.session_id = s.id
+LEFT JOIN (SELECT session_id, count(*) n, max(time_updated) edited FROM session_part GROUP BY 1) p ON p.session_id = s.id
+ORDER BY s.id
 """
 
 /// Provider signatures and credential IDs stay behind. They are useless elsewhere.
