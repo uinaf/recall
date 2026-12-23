@@ -4,7 +4,7 @@ priv const VERSION: str = "0.0.0"
 
 priv const USAGE: str = """
 usage: recall search --workspace DIR [--all] < keywords
-       recall read ID --workspace DIR [--reply | --before] [--from N] [--all]
+       recall read ID --workspace DIR [--reply | --replies | --before] [--from N] [--all]
        recall doctor
        recall index [--recover]
        recall export DIR
@@ -16,8 +16,9 @@ usage: recall search --workspace DIR [--all] < keywords
 
 DIR is an absolute path. Search reads 1 to 12 keywords from standard input. It also finds
 conversations from other folders of the same Git repository, and lists them as `elsewhere`.
-Read shows the prompt, with --reply what the agent answered, or with --before what the agent said
-before it. --from skips the first N characters of a long message.
+Read shows the prompt, with --reply the agent's last message before the next prompt, with --replies
+all of them in order, or with --before what the agent said before it. --from skips the first N
+characters of a long text.
 --all includes prompts that no person typed. --recover also reads Codex
 threads whose transcript is gone, from the Codex history database. Every later
 index run then does the same. Index and restore wait up to 10 minutes for another run that writes.
@@ -125,10 +126,8 @@ priv fn parse(args: [str]) -> Request fails { Failed } {
         let arg = args[i].clone()
         i += 1
         if arg == "--all" { out.all = true; continue }
-        if (arg == "--reply" || arg == "--before") && out.part is .None {
-            out.part = .Some(if arg == "--reply" { .Reply } else { .Before })
-            continue
-        }
+        let part: Option<query.Part> = match arg { "--reply" => .Some(.Reply), "--replies" => .Some(.Replies), "--before" => .Some(.Before), _ => .None }
+        if part is .Some(_) && out.part is .None { out.part = part; continue }
         if arg == "--from" && i < args.len() && out.from is .None {
             out.from = .Some(std.text.parse_u64(args[i]) catch { std.Overflow { .. } | std.Malformed { .. } => fail wrong(.BadArguments) })
             i += 1
@@ -280,7 +279,7 @@ priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
 priv fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
     let (code, text): (contract.Code, str) = match why {
         .Incomplete => (.IncompleteIndex, "no history has been read"),
-        .Busy => (.Internal, "another export is running"),
+        .Busy => (.Busy, "another export is running"),
         .InUse => (.InvalidInput, "the destination already holds history"),
         .Empty => (.InvalidArchive, "the archive has no messages"),
     }
@@ -470,9 +469,10 @@ priv fn read(within: query.Scope, id: str, part: query.Part, from: u64) -> str n
         _ => fail damaged(dir),
     }
     std.json.encode(contract.ReadReply {
-        id: id.clone(), excerpt: found.text, snapshot: at,
-        truncated: if found.truncated { .Some(true) } else { .None },
-        partial: if found.partial { .Some(true) } else { .None },
+        id: id.clone(), session: found.session, source: found.source, date: found.date,
+        excerpt: found.excerpt.text, replies: found.excerpt.replies, snapshot: at,
+        truncated: if found.excerpt.truncated { .Some(true) } else { .None },
+        partial: if found.excerpt.partial { .Some(true) } else { .None },
     })
 }
 

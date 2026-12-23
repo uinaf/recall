@@ -236,6 +236,24 @@ test "one export at a time" {
     }
 }
 
+/// Another export makes the folder just before this one does.
+layer std.sys.Fs.Overtaken: std.sys.Fs needs { std.sys.Fs } {
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        std.sys.Fs.create_dir_mode(path, mode)?
+        std.sys.Fs.create_dir_mode(path, mode)?
+    }
+    ..
+}
+
+test "two first exports can make the folder at the same time" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, dir =>
+            let done: Option<Receipt> = provide { std.sys.Fs.Overtaken } { try export(mut s, dir) }
+            assert (done is .Some(r) && r.path == "$dir/recall-000001.jsonl")
+        }?
+    }
+}
+
 test "exports what it has when a source has gaps, but not when none was read" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, dir =>

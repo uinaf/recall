@@ -60,8 +60,8 @@ test "answers the worked example" {
         with_history() { mut s =>
             let found = search(mut s, demo(false), "index local")?
             assert std.json.encode(contract.SearchReply { results: found.here.results }) == std.sys.Fs.read_text("fixtures/common/search.json")?.trim()
-            assert read(mut s, demo(false), ASKED, .Prompt)? == Excerpt { text: "Keep the index local?" }
-            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "Yes. Use SQLite." }
+            assert read(mut s, demo(false), ASKED, .Prompt)?.excerpt == Excerpt { text: "Keep the index local?" }
+            assert read(mut s, demo(false), ASKED, .Reply)?.excerpt == Excerpt { text: "Yes. Use SQLite." }
         }?
     }
 }
@@ -70,8 +70,8 @@ test "says when a source had only part of a message" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             change(mut s, "UPDATE messages SET partial = 1 WHERE id = ?", [.Text(REPLIED)])?
-            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "Yes. Use SQLite.", partial: true }
-            assert read(mut s, demo(false), ASKED, .Prompt)? == Excerpt { text: "Keep the index local?" }
+            assert read(mut s, demo(false), ASKED, .Reply)?.excerpt == Excerpt { text: "Yes. Use SQLite.", partial: true }
+            assert read(mut s, demo(false), ASKED, .Prompt)?.excerpt == Excerpt { text: "Keep the index local?" }
         }?
     }
 }
@@ -123,11 +123,75 @@ test "hides secrets before cutting the text" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             say(mut s, REPLIED, "${"é".repeat(contract.EXCERPT_CHARS - 16)} the password is hunter2")?
-            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "${"é".repeat(contract.EXCERPT_CHARS - 16)} the password is", truncated: true }
-            assert read(mut s, demo(false), ASKED, .Reply, contract.EXCERPT_CHARS)? == Excerpt { text: " [hidden]" }
+            assert read(mut s, demo(false), ASKED, .Reply)?.excerpt == Excerpt { text: "${"é".repeat(contract.EXCERPT_CHARS - 16)} the password is", truncated: true }
+            assert read(mut s, demo(false), ASKED, .Reply, contract.EXCERPT_CHARS)?.excerpt == Excerpt { text: " [hidden]" }
             say(mut s, REPLIED, "é".repeat(contract.EXCERPT_CHARS))?
-            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "é".repeat(contract.EXCERPT_CHARS) }
-            assert read(mut s, demo(false), ASKED, .Reply, contract.EXCERPT_CHARS + 1)? == Excerpt { text: "" }
+            assert read(mut s, demo(false), ASKED, .Reply)?.excerpt == Excerpt { text: "é".repeat(contract.EXCERPT_CHARS) }
+            assert read(mut s, demo(false), ASKED, .Reply, contract.EXCERPT_CHARS + 1)?.excerpt == Excerpt { text: "" }
+        }?
+    }
+}
+
+/// Puts `bodies` after the prompt [[ASKED]], in place of its reply.
+fn answer(mut s: store.Store, bodies: [str]) needs { sqlite.Native } fails { sqlite.Error } {
+    change(mut s, "UPDATE messages SET ordinal = ordinal + 1000 WHERE session_id = (SELECT session_id FROM messages WHERE id = ?1) AND ordinal > (SELECT ordinal FROM messages WHERE id = ?1)", [.Text(ASKED)])?
+    change(mut s, "DELETE FROM messages WHERE id = ? OR id LIKE 'extra-%'", [.Text(REPLIED)])?
+    for i in 0..bodies.len() {
+        change(mut s, """
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata)
+SELECT 'extra-' || ?2, session_id, ordinal + 1 + ?2, 'assistant', 'original', ?3, time_ms, 'extra-' || ?2, 'native', 0, '{}' FROM messages WHERE id = ?1
+""", [.Text(ASKED), .Int(i.to_i64()), .Text(bodies[i].clone())])?
+    }
+}
+
+test "tells how many replies a turn has and reads them all in order" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            assert read(mut s, demo(false), ASKED, .Replies)?.excerpt == Excerpt { text: "Yes. Use SQLite." }
+            answer(mut s, ["I will look.", "", "Use SQLite.", "CI is green."])?
+            assert read(mut s, demo(false), ASKED, .Reply)?.excerpt == Excerpt { text: "CI is green.", replies: .Some(3) }
+            assert read(mut s, demo(false), ASKED, .Replies)?.excerpt == Excerpt { text: "I will look.\n\nUse SQLite.\n\nCI is green.", replies: .Some(3) }
+            assert read(mut s, demo(false), ASKED, .Replies, 14)?.excerpt == Excerpt { text: "Use SQLite.\n\nCI is green.", replies: .Some(3) }
+            assert read(mut s, demo(false), ASKED, .Prompt)?.excerpt == Excerpt { text: "Keep the index local?" }
+            change(mut s, "UPDATE messages SET partial = 1 WHERE id = 'extra-0'", [])?
+            assert read(mut s, demo(false), ASKED, .Replies)?.excerpt.partial
+            assert !read(mut s, demo(false), ASKED, .Reply)?.excerpt.partial
+            change(mut s, "UPDATE messages SET role = 'user' WHERE id = 'extra-2'", [])?
+            assert read(mut s, demo(false), ASKED, .Replies)?.excerpt == Excerpt { text: "I will look.", partial: true }
+            assert missed(mut s, demo(false), LAST, .Replies)? == .Some(.NoReply)
+            assert missed(mut s, Scope { workspaces: ("/demo/other", "/demo/other") }, ASKED, .Replies)? == .Some(.Unavailable)
+        }?
+    }
+}
+
+test "hides a secret of one reply in all replies, on every page" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            answer(mut s, ["The password is hunter2.", "é".repeat(contract.EXCERPT_CHARS), "Log in with hunter2 now."])?
+            let shown = ""
+            let from: u64 = 0
+            loop {
+                let page = read(mut s, demo(false), ASKED, .Replies, from)?.excerpt
+                shown.push(page.text)
+                from += contract.EXCERPT_CHARS
+                if !page.truncated { break }
+            }
+            assert from == contract.EXCERPT_CHARS * 2
+            assert shown == "The password is [hidden]\n\n${"é".repeat(contract.EXCERPT_CHARS)}\n\nLog in with [hidden] now."
+        }?
+    }
+}
+
+test "a read names the prompt's session, source and date, as a search does" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let found = search(mut s, demo(false), "index local")?.here.results[0].clone()
+            for part in [Part.Prompt, Part.Reply, Part.Replies] {
+                let shown = read(mut s, demo(false), ASKED, part)?
+                assert (shown.session, shown.source, shown.date) == (found.session.clone(), found.source.clone(), found.date.clone())
+            }
+            change(mut s, "UPDATE messages SET time_ms = NULL WHERE id = ?", [.Text(ASKED)])?
+            assert read(mut s, demo(false), ASKED, .Reply)?.date is .None
         }?
     }
 }
@@ -137,7 +201,7 @@ test "reads what the agent said before the prompt" {
         with_history() { mut s =>
             assert missed(mut s, demo(false), ASKED, .Before)? == .Some(.NoReply)
             change(mut s, "UPDATE messages SET session_id = (SELECT session_id FROM messages WHERE id = ?1), ordinal = 99 WHERE id = ?2", [.Text(ASKED), .Text(LAST)])?
-            assert read(mut s, demo(false), LAST, .Before)? == Excerpt { text: "Yes. Use SQLite." }
+            assert read(mut s, demo(false), LAST, .Before)?.excerpt == Excerpt { text: "Yes. Use SQLite." }
             assert missed(mut s, Scope { workspaces: ("/demo/other", "/demo/other") }, LAST, .Before)? == .Some(.Unavailable)
         }?
     }
@@ -222,11 +286,11 @@ test "a lookup sees one state while the index changes" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             s.lookup() { mut s =>
-                assert turn(mut s, demo(false), ASKED, .Reply, 0)? == Excerpt { text: "Yes. Use SQLite." }
+                assert turn(mut s, demo(false), ASKED, .Reply, 0)?.excerpt == Excerpt { text: "Yes. Use SQLite." }
                 say(mut s, REPLIED, "Changed")?
-                assert turn(mut s, demo(false), ASKED, .Reply, 0)? == Excerpt { text: "Yes. Use SQLite." }
+                assert turn(mut s, demo(false), ASKED, .Reply, 0)?.excerpt == Excerpt { text: "Yes. Use SQLite." }
             }?
-            assert read(mut s, demo(false), ASKED, .Reply)? == Excerpt { text: "Changed" }
+            assert read(mut s, demo(false), ASKED, .Reply)?.excerpt == Excerpt { text: "Changed" }
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
         }?
