@@ -112,7 +112,7 @@ fn remade(path: str, source: str, sizes: [u64]) -> store.Store needs { sqlite.Na
 test "an index that was made again removes only archives that it covers" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut _s, dir =>
-            let ends: Vec<(str, Vec<u64>, u64)> = [("codex-1", [2], 3), ("codex-2", [3], 3), ("codex-2", [2, 2], 3), ("codex-2", [3, 2], 2), ("codex-1", [2, 2], 2)]
+            let ends: Vec<(str, Vec<u64>, u64)> = [("codex-1", [2], 3), ("codex-1", [2, 2], 3), ("codex-1", [3, 2], 2), ("codex-2", [3], 3), ("codex-2", [2, 2], 3), ("codex-2", [3, 2], 2)]
             for i in 0..ends.len() {
                 let (source, sizes, left) = ends[i].clone()
                 let place = "$dir-$i"

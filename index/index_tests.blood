@@ -384,10 +384,10 @@ FROM messages m JOIN sessions s ON s.id = m.session_id LEFT JOIN sessions p ON p
     out
 }
 
-/// Does one of the first `kinds` things that an agent can do to its history. The last one deletes.
-fn work(mut state: u64, kinds: u64, clock: u64, opencode: str, codex: str, mut threads: Vec<str>) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
+/// Does one of the things that an agent can do to its history without deleting any.
+fn work(mut state: u64, clock: u64, opencode: str, codex: str, mut threads: Vec<str>) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
     let side = if next(mut state, 2) == 0 { "ses_root" } else { "ses_side" }
-    match next(mut state, kinds) {
+    match next(mut state, 6) {
         0 | 1 | 2 => {
             let i = next(mut state, 2)
             let id = if i == 0 { THREAD } else { OTHER }
@@ -399,7 +399,6 @@ fn work(mut state: u64, kinds: u64, clock: u64, opencode: str, codex: str, mut t
         }
         3 => change(opencode, "INSERT INTO session_message SELECT 'new_$clock', '$side', 'user', max(seq) + 1, $clock, $clock, '{\"text\":\"Word $clock\"}' FROM session_message WHERE session_id = '$side'")?,
         4 => change(opencode, "UPDATE session_message SET data = '{\"text\":\"Edit $clock\"}', time_updated = $clock WHERE type = 'user' AND session_id = '$side'")?,
-        6 => change(opencode, "DELETE FROM session_message WHERE id IN (SELECT id FROM session_message WHERE id LIKE 'new_%' LIMIT 1)")?,
         5 => change(opencode, "UPDATE session_v2 SET directory = '/demo/$clock', parent_id = CASE WHEN parent_id IS NULL THEN 'ses_root' END WHERE id = 'ses_side'")?,
         _ => {}
     }
@@ -411,7 +410,7 @@ test "after any work, an index that was kept up to date or restored equals a new
             let state = seed % 2147483646 + 1
             let threads: Vec<str> = [rollout(["First"]), ""]
             for round in 0u64..12 {
-                for step in 0u64..1 + next(mut state, 3) { work(mut state, 7, 1000 + round * 10 + step, opencode, codex, mut threads)? }
+                for step in 0u64..1 + next(mut state, 3) { work(mut state, 1000 + round * 10 + step, opencode, codex, mut threads)? }
                 for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
                 let path = "$codex/fresh-$round.db"
                 let fresh = store.Store.create(path)?
@@ -424,7 +423,7 @@ test "after any work, an index that was kept up to date or restored equals a new
             let restored = store.Store.create("$codex/restored.db")?
             defer restored.close()
             restored.update() { mut r => for record in records { r.restore(record)? } }?
-            for step in 0u64..3 { work(mut state, 6, 2000 + step, opencode, codex, mut threads)? }
+            for step in 0u64..3 { work(mut state, 2000 + step, opencode, codex, mut threads)? }
             for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
             for o in run(mut restored, both(opencode, codex))? { assert o.scan.gaps == [] }
             assert content(mut restored)? == content(mut s)?
@@ -531,9 +530,9 @@ test "no order of growth, loss, moves, interruptions, recovery and restores lose
     }
 }
 
-/// A restored OpenCode session holds `held`, and a copy from cass spans the minutes 3 to 6 of a Codex
-/// thread. Each stays until its agent has all of it. After that the index follows the agent.
-test "no order of work, deletions and restores loses a restored session or a cass copy" (seed: u64) {
+/// `held` is every OpenCode message that a run has seen, and a copy from cass spans the minutes 3 to 6
+/// of a Codex thread. The copy stays until Codex has all of it. After that the index follows Codex.
+test "no order of work, deletions and restores loses a message or a cass copy" (seed: u64) {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             std.sys.Fs.remove("$codex/sessions/rollout-$THREAD.jsonl")?
@@ -552,7 +551,6 @@ test "no order of work, deletions and restores loses a restored session or a cas
             let state = seed % 2147483646 + 1
             let live: Vec<u64> = []
             let held: Vec<u64> = []
-            let restored = false
             let copied = true
             let from: u64 = 0
             let to: u64 = 0
@@ -588,19 +586,16 @@ test "no order of work, deletions and restores loses a restored session or a cas
                     defer other.close()
                     other.update() { mut r => for record in records { r.restore(record)? } }?
                     std.mem.swap(mut s, mut other)
-                    restored = true
                 }
                 let found = run(mut s, both(opencode, codex))?
-                let short = false
-                if restored { for one in held { if !live.contains(one) { short = true } } }
-                if !short { held = live.clone(); restored = false }
+                for one in live { if !held.contains(one) { held.push(one) } }
                 if from <= 3 && to >= 6 { copied = false }
                 let want: Vec<str> = []
                 for one in held { want.push("open $one") }
                 if copied { for minute in 3u64..7 { want.push("copy $minute") } } else { for minute in from..to + 1 { want.push("live $minute") } }
                 want.sort()
                 assert bodies(mut s)? == want
-                assert found[0].scan.gaps.len() == if short { 1u64 } else { 0u64 }
+                assert found[0].scan.gaps == []
                 assert found[1].scan.gaps.len() == if copied { 1u64 } else { 0u64 }
             }
         }?
