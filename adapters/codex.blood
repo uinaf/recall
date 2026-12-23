@@ -1,37 +1,27 @@
 namespace adapters
 
-pub struct CodexOptions {
-    /// Read threads without a rollout from Codex's own history database. It keeps only messages.
-    pub recover: bool = false
-    /// Absolute files or folders to leave out, in any spelling.
-    pub exclude: Vec<str> = []
-}
-
 /// Part of every cursor. Increase it when the same source must produce different records.
-const ROLLOUT_READER: str = "rollout-1"
-const HISTORY_READER: str = "history-1"
+priv const ROLLOUT_READER: str = "rollout-1"
+priv const HISTORY_READER: str = "history-1"
 
-const MAX_ROLLOUT: u64 = 1073741824
-const FOLDERS: [str; 2] = ["sessions", "archived_sessions"]
-
-/// One rollout file. `path` starts at the Codex home, whose links are already resolved.
-struct Found { path: str, id: str, len: u64, modified: i64 }
+priv const MAX_ROLLOUT: u64 = 1073741824
+priv const FOLDERS: [str; 2] = ["sessions", "archived_sessions"]
 
 /// What the rollout folders hold. Recovery must leave every thread in `seen` alone.
-struct Folders {
-    files: Map<str, Vec<Found>>
+priv struct Folders {
+    files: Map<str, Vec<Transcript>>
     seen: Set<str>
     /// Links and unreadable folders. Nothing below them counts as absent.
     blocked: Vec<str>
     excluded: Vec<str>
 }
 
-struct Lineage { parent: Option<str>, session: contract.SessionOrigin, prompt: contract.MessageOrigin }
+priv struct Lineage { parent: Option<str>, session: contract.SessionOrigin, prompt: contract.MessageOrigin }
 
 /// Copies every changed Codex thread below `home` into the current update of `s`.
 ///
 /// A populated rollout always wins. A thread whose rollout disappeared stays in the index.
-pub fn scan_codex(mut s: store.Store, source_id: str, home: str, options: CodexOptions) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+priv fn scan_codex(mut s: store.Store, source_id: str, home: str, options: Options) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     let root = std.sys.Fs.resolve(home)?
     let scan = Scan {}
     let folders = survey(root, options.exclude, mut scan)?
@@ -44,13 +34,14 @@ pub fn scan_codex(mut s: store.Store, source_id: str, home: str, options: CodexO
             let _ = folders.seen.insert(id.clone())
             continue
         }
-        if scan_rollout(mut s, mut scan, source_id, file)? { let _ = folders.seen.insert(id.clone()) }
+        let settled = scan.transcript(mut s, source_id, ROLLOUT_READER, file) { bytes => (try read_rollout(bytes, source_id, file)).ok() }?
+        if settled == .Yes { let _ = folders.seen.insert(id.clone()) }
     }
     if options.recover { recover(mut s, mut scan, source_id, root, folders)? }
     scan
 }
 
-fn survey(root: str, exclude: [str], mut scan: Scan) -> Folders needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn survey(root: str, exclude: [str], mut scan: Scan) -> Folders needs { std.sys.Fs } fails { std.sys.IoError } {
     let folders = Folders { files: Map.new(), seen: Set.new(), blocked: [], excluded: [] }
     for path in exclude { folders.excluded.push(real(path)?) }
     for name in FOLDERS {
@@ -91,15 +82,15 @@ fn survey(root: str, exclude: [str], mut scan: Scan) -> Folders needs { std.sys.
             if stat.kind != .File || stat.len == 0 { continue }
             let files = folders.files.lookup(id) ?? []
             let list = files.clone()
-            list.push(Found { path: entry.path.clone(), id: id.clone(), len: stat.len, modified: stat.modified.ns })
+            list.push(Transcript { path: entry.path.clone(), id: id.clone(), parent: .None, len: stat.len, modified: stat.modified.ns })
             folders.files.insert(id.clone(), list)
         }
     }
     folders
 }
 
-/// Every rollout below `root`, with links left alone.
-fn rollouts(root: str) -> Vec<(str, std.sys.Stat)> needs { std.sys.Fs } {
+/// Every rollout below `root` with its thread, and links left alone.
+priv fn codex_files(root: str) -> Vec<(str, std.sys.Stat)> needs { std.sys.Fs } {
     let out: Vec<(str, std.sys.Stat)> = []
     for name in FOLDERS {
         for entry in std.fs_ops.walk_dir("$root/$name") ?? [] {
@@ -112,29 +103,9 @@ fn rollouts(root: str) -> Vec<(str, std.sys.Stat)> needs { std.sys.Fs } {
     out
 }
 
-/// The threads that have a rollout below `root`.
-pub fn codex_sessions(root: str) -> Set<str> needs { std.sys.Fs } {
-    let out: Set<str> = Set.new()
-    for (id, _) in rollouts(root) { let _ = out.insert(id.clone()) }
-    out
-}
-
-/// Changes whenever a rollout below `root` appears, grows, moves away or is rewritten.
-pub fn codex_fingerprint(root: str) -> str needs { std.sys.Fs } {
-    let count: u64 = 0
-    let size: u64 = 0
-    let newest: i64 = 0
-    for (_, stat) in rollouts(root) {
-        count += 1
-        size += stat.len
-        if stat.modified.ns > newest { newest = stat.modified.ns }
-    }
-    "$count $size $newest"
-}
-
 /// The file to read when a thread has several. Codex unpacks `x.jsonl.zst` next to itself before
 /// it appends, so the plain file is newer. Two unrelated files are ambiguous.
-fn preferred(files: [Found]) -> Option<Found> {
+priv fn preferred(files: [Transcript]) -> Option<Transcript> {
     if files.len() == 1 { return .Some(files[0].clone()) }
     if files.len() == 2 {
         if files[1].path == "${files[0].path}.zst" { return .Some(files[0].clone()) }
@@ -143,66 +114,23 @@ fn preferred(files: [Found]) -> Option<Found> {
     .None
 }
 
-/// Whether the thread is settled. `false` means the rollout holds no message, so recovery may run.
-fn scan_rollout(mut s: store.Store, mut scan: Scan, source_id: str, file: Found) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
-    let cursor = "$ROLLOUT_READER ${file.len} ${file.modified} ${file.path}\n"
-    let before = s.checkpoint(source_id, file.id)? ?? ""
-    if before.starts_with(cursor) {
-        scan.unchanged += 1
-        return true
-    }
-    let read = read_whole(file.path)
-    let .Some(bytes) = read else {
-        scan.gap(file.id, .Unreadable)
-        return true
-    }
-    if file.path.ends_with(".zst") {
-        let plain = try std.compress.zstd.decompress(bytes, MAX_ROLLOUT)
-        match plain {
-            .Ok(out) => { bytes = out }
-            .Err(_) => {
-                scan.gap(file.id, .Malformed)
-                return true
-            }
-        }
-    }
-    let parsed = parse_rollout(bytes, source_id, file.id) catch {
-        std.json.Bad { .. } => .None,
-        Refusal.BadRecord => .None,
-        Refusal.UnsupportedSchema => .None,
-        Refusal.Unreadable => .None,
-    }
-    let .Some((session, messages)) = parsed else {
-        scan.gap(file.id, .Malformed)
-        return true
-    }
-    let held = if before.starts_with("$ROLLOUT_READER ") { last_part(before, "\n") } else { "0" }
-    if messages.len() < (std.text.parse_u64(held) ?? 0) {
-        scan.gap(file.id, .Shrunk)
-        return true
-    }
-    if messages.is_empty() { return false }
-    scan.commit(mut s, session, messages, "$cursor${messages.len()}")?
-    true
+/// The thread in a rollout, which Codex may have compressed.
+priv fn read_rollout(bytes: [u8], source_id: str, file: Transcript) -> (store.Session, Vec<store.Message>) fails { std.json.Bad, Refusal } {
+    if !file.path.ends_with(".zst") { return parse_rollout(bytes, source_id, file.id)? }
+    let plain = std.compress.zstd.decompress(bytes, MAX_ROLLOUT) catch { _ => fail Refusal.BadRecord }
+    parse_rollout(plain, source_id, file.id)?
 }
 
-/// The thread in `src`. A last line without its line feed is still being written and is left out.
-fn parse_rollout(src: [u8], source_id: str, id: str) -> Option<(store.Session, Vec<store.Message>)> fails { std.json.Bad, Refusal } {
+/// The thread in `src`.
+priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec<store.Message>) fails { std.json.Bad, Refusal } {
     let session: Option<store.Session> = .None
     let prompt = contract.MessageOrigin.Unknown
     let messages: Vec<store.Message> = []
     let itemized = false
     let at: u64 = 0
     let line: u64 = 0
-    while at < src.len() {
-        let end = std.bytes.find_byte(src, at, src.len(), 10)
-        if end == src.len() { break }
-        let json = std.json.Cursor.new(src[at..end])
-        at = end + 1
+    while next_line(src, mut at)? is .Some(json) {
         line += 1
-        let whole = json
-        whole.skip_value()?
-        if !whole.at_end() { fail .BadRecord }
         let kind = json.str_or("type", "")?
         if session is .None {
             if kind != "session_meta" { fail .BadRecord }
@@ -237,12 +165,12 @@ fn parse_rollout(src: [u8], source_id: str, id: str) -> Option<(store.Session, V
             if messages[messages.len() - 1].native_key.is_empty() { fail .BadRecord }
         }
     }
-    let .Some(found) = session else { return .None }
-    .Some((found, messages))
+    let .Some(found) = session else { fail .BadRecord }
+    (found, messages)
 }
 
 /// Codex once wrote messages as events and tools as response items. It now writes one item for each.
-fn rollout_item(kind: str, item: std.json.Cursor, itemized: bool, prompt: contract.MessageOrigin) -> Option<(contract.Role, contract.MessageOrigin, str)> fails { std.json.Bad } {
+priv fn rollout_item(kind: str, item: std.json.Cursor, itemized: bool, prompt: contract.MessageOrigin) -> Option<(contract.Role, contract.MessageOrigin, str)> fails { std.json.Bad } {
     let name = item.str_or("type", "")?
     if itemized {
         return match name {
@@ -265,7 +193,7 @@ fn rollout_item(kind: str, item: std.json.Cursor, itemized: bool, prompt: contra
     }
 }
 
-fn joined(item: std.json.Cursor, separator: str) -> str fails { std.json.Bad } {
+priv fn joined(item: std.json.Cursor, separator: str) -> str fails { std.json.Bad } {
     let .Some(list) = item.opt_field("content")? else { return item.str_or("text", "")? }
     let out = ""
     while list.next_elem()? is .Some(part) {
@@ -279,7 +207,7 @@ fn joined(item: std.json.Cursor, separator: str) -> str fails { std.json.Bad } {
 
 /// A person types only in threads that a user started. `source` is a name, or an object that says
 /// which thread started this one.
-fn lineage_of(source: Option<std.json.Cursor>, thread_source: Option<str>, move parent: Option<str>) -> Lineage fails { std.json.Bad } {
+priv fn lineage_of(source: Option<std.json.Cursor>, thread_source: Option<str>, move parent: Option<str>) -> Lineage fails { std.json.Bad } {
     let started = thread_source ?? "user"
     let spawned = parent is .Some(_) || started == "subagent"
     let known = true
@@ -300,22 +228,22 @@ fn lineage_of(source: Option<std.json.Cursor>, thread_source: Option<str>, move 
     Lineage { parent, session: .Root, prompt: if started == "user" { .Original } else { .Synthetic } }
 }
 
-const RECOVERABLE: str = """
+priv const RECOVERABLE: str = """
 SELECT t.id, t.rollout_path, t.cwd, t.source, t.thread_source, e.parent_thread_id
 FROM threads t LEFT JOIN thread_spawn_edges e ON e.child_thread_id = t.id ORDER BY t.id
 """
-const PROJECTED: str = """
+priv const PROJECTED: str = """
 SELECT count(*), max(rollout_ordinal), max(updated_at_ordinal) FROM history.thread_items
 WHERE thread_id = ? AND item_type IN ('userMessage', 'agentMessage')
 """
-const PROJECTED_ITEMS: str = """
+priv const PROJECTED_ITEMS: str = """
 SELECT item_id, rollout_ordinal, item_type, created_at_ms, item_json FROM history.thread_items
 WHERE thread_id = ? AND item_type IN ('userMessage', 'agentMessage') ORDER BY rollout_ordinal
 """
 
 /// Fills threads that Codex still lists but has no populated rollout for. Codex removes a deleted
 /// thread from `threads`, so history rows without a thread are never read.
-fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, folders: Folders) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+priv fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, folders: Folders) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     let state = "$root/state_5.sqlite"
     let history = "$root/thread_history_1.sqlite"
     if below_any(state, folders.excluded) || below_any(history, folders.excluded) { return }
@@ -385,7 +313,7 @@ fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, folder
     }
 }
 
-fn row_key(thread: [sqlite.Value], items: [sqlite.Value]) -> Vec<str> fails { Refusal } {
+priv fn row_key(thread: [sqlite.Value], items: [sqlite.Value]) -> Vec<str> fails { Refusal } {
     [
         text(thread[2])?, text(thread[3])?, maybe_text(thread[4])? ?? "", maybe_text(thread[5])? ?? "",
         "${int(items[0])?} ${int(items[1])?} ${int(items[2])?}",
@@ -393,13 +321,13 @@ fn row_key(thread: [sqlite.Value], items: [sqlite.Value]) -> Vec<str> fails { Re
 }
 
 /// The database keeps a rollout's `source` as bare text, or as JSON when it is an object.
-fn stored_lineage(row: [sqlite.Value], mut lineage: Lineage) fails { std.json.Bad, Refusal } {
+priv fn stored_lineage(row: [sqlite.Value], mut lineage: Lineage) fails { std.json.Bad, Refusal } {
     let source = text(row[3])?
     let json = if source.starts_with("{") { source } else { std.json.encode(source) }
     lineage = lineage_of(.Some(std.json.Cursor.new(std.bytes.of_str(json))), maybe_text(row[4])?, maybe_text(row[5])?)?
 }
 
-fn projected_message(row: [sqlite.Value], prompt: contract.MessageOrigin) -> store.Message fails { std.json.Bad, Refusal } {
+priv fn projected_message(row: [sqlite.Value], prompt: contract.MessageOrigin) -> store.Message fails { std.json.Bad, Refusal } {
     let raw = text(row[4])?
     let item = std.json.Cursor.new(std.bytes.of_str(raw))
     let whole = item
@@ -414,7 +342,7 @@ fn projected_message(row: [sqlite.Value], prompt: contract.MessageOrigin) -> sto
 }
 
 /// `recorded` below the resolved home `root`, or `None` when it belongs to another home.
-fn within(root: str, recorded: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn within(root: str, recorded: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     for part in recorded.split("/") { if part == ".." { return .None } }
     let path = if recorded.starts_with("/") { recorded.clone() } else { "$root/$recorded" }
     for name in FOLDERS {
@@ -433,7 +361,7 @@ fn within(root: str, recorded: str) -> Option<str> needs { std.sys.Fs } fails { 
 }
 
 /// `path` with every link resolved. Missing last parts stay as written.
-fn real(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn real(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let head = path.clone()
     let tail = ""
     while head.ends_with("/") && head.len() > 1 { head = head[..head.len() - 1].clone() }
@@ -446,13 +374,13 @@ fn real(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     "${std.sys.Fs.resolve(head)?}$tail"
 }
 
-fn below_any(path: str, tops: [str]) -> bool {
+priv fn below_any(path: str, tops: [str]) -> bool {
     for top in tops { if path == top || path.starts_with("$top/") { return true } }
     false
 }
 
 /// The thread ID that ends a rollout's file name.
-fn rollout_id(path: str) -> Option<str> {
+priv fn rollout_id(path: str) -> Option<str> {
     let name = last_part(path, "/")
     if !name.starts_with("rollout-") { return .None }
     let stem = std.bytes.of_str(name.strip_suffix(".zst") ?? name)
@@ -461,18 +389,4 @@ fn rollout_id(path: str) -> Option<str> {
     if stem[end..] != std.bytes.of_str(".jsonl") { return .None }
     let id = std.text.from_utf8_lossy(stem[end - 36..end])
     if is_uuid(id) { .Some(id) } else { .None }
-}
-
-fn last_part(s: str, separator: str) -> str {
-    let cut = std.text.rsplit_once(s, separator) catch { std.NotFound { .. } => return s.clone() }
-    cut.after
-}
-
-fn millis(stamp: str) -> Option<i64> fails { Refusal } {
-    let time = std.time.parse_rfc3339(stamp) catch { std.Malformed { .. } => fail .BadRecord }
-    .Some(time.ns / 1000000)
-}
-
-fn utf8(bytes: [u8]) -> str fails { Refusal } {
-    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .BadRecord }
 }

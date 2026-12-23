@@ -109,7 +109,7 @@ pub fn Db.transaction<T>(mut db: Db, body: |mut Db| -> T from { body } fails E) 
     out
 }
 
-fn bind(db: RawDb, stmt: RawStmt, index: i32, value: Value) needs { Native } fails { Error } {
+priv fn bind(db: RawDb, stmt: RawStmt, index: i32, value: Value) needs { Native } fails { Error } {
     let code = match value {
         .Null => Native.bind_null(stmt, index),
         .Int(n) => Native.bind_int(stmt, index, n),
@@ -124,7 +124,7 @@ fn bind(db: RawDb, stmt: RawStmt, index: i32, value: Value) needs { Native } fai
     if code != 0 { fail last_error(db, code) }
 }
 
-fn column(stmt: RawStmt, index: i32) -> Value needs { Native } fails { Error } {
+priv fn column(stmt: RawStmt, index: i32) -> Value needs { Native } fails { Error } {
     match Native.column_type(stmt, index) {
         1 => .Int(Native.column_int(stmt, index)),
         2 => .Real(Native.column_real(stmt, index)),
@@ -142,14 +142,14 @@ fn column(stmt: RawStmt, index: i32) -> Value needs { Native } fails { Error } {
     }
 }
 
-fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+priv fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
     std.ffi.CStr.from_str(s) catch { _ => fail misuse("text contains a NUL byte") }
 }
 
-fn text_of(c: std.ffi.CStr) -> str { c.to_str() ?? "unreadable message" }
+priv fn text_of(c: std.ffi.CStr) -> str { c.to_str() ?? "unreadable message" }
 
-fn last_error(db: RawDb, code: i32) -> Error needs { Native } {
+priv fn last_error(db: RawDb, code: i32) -> Error needs { Native } {
     Error { code, message: text_of(Native.errmsg(db)) }
 }
 
-fn misuse(message: str) -> Error { Error { code: 21, message: message.clone() } }
+priv fn misuse(message: str) -> Error { Error { code: 21, message: message.clone() } }

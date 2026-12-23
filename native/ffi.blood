@@ -1,19 +1,19 @@
 namespace sqlite
 
-const OPEN_READONLY: i32 = 1
-const OPEN_READWRITE: i32 = 2
-const OPEN_CREATE: i32 = 4
-const OPEN_EXRESCODE: i32 = 33554432
-const FCNTL_PERSIST_WAL: i32 = 10
-const ROW: i32 = 100
-const DONE: i32 = 101
-const TRANSIENT: i64 = -1
+priv const OPEN_READONLY: i32 = 1
+priv const OPEN_READWRITE: i32 = 2
+priv const OPEN_CREATE: i32 = 4
+priv const OPEN_EXRESCODE: i32 = 33554432
+priv const FCNTL_PERSIST_WAL: i32 = 10
+priv const ROW: i32 = 100
+priv const DONE: i32 = 101
+priv const TRANSIENT: i64 = -1
 
 @repr(transparent) @derive(Copy)
-struct RawDb { addr: u64 }
+priv struct RawDb { addr: u64 }
 
 @repr(transparent) @derive(Copy)
-struct RawStmt { addr: u64 }
+priv struct RawStmt { addr: u64 }
 
 pub extern service Native {
     priv fn version_number() -> i32 = "sqlite3_libversion_number"

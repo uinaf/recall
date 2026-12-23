@@ -1,9 +1,9 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-const OPENCODE_READER: i64 = 2
+priv const OPENCODE_READER: i64 = 2
 
-const OPENCODE_SESSIONS: str = """
+priv const OPENCODE_SESSIONS: str = """
 SELECT s.id, s.directory, s.parent_id, json_array(?, s.directory, s.parent_id, m.n, m.edited, m.seq, p.n, p.edited)
 FROM session_v2 s
 LEFT JOIN (SELECT session_id, count(*) n, max(time_updated) edited, max(seq) seq FROM session_message GROUP BY 1) m ON m.session_id = s.id
@@ -12,7 +12,7 @@ ORDER BY s.id
 """
 
 /// Provider signatures and credential IDs stay behind. They are useless elsewhere.
-const OPENCODE_MESSAGES: str = """
+priv const OPENCODE_MESSAGES: str = """
 SELECT m.id, m.seq, m.type, m.time_created, json_remove(m.data, '$.native', '$.credentialID'),
   (SELECT json_group_array(json(json_remove(p.data, '$.native')) ORDER BY p.ordinal) FROM session_part p WHERE p.message_id = m.id)
 FROM session_message m
@@ -23,7 +23,7 @@ ORDER BY m.seq
 /// Copies every changed session of the OpenCode database at `path` into the current update of `s`.
 ///
 /// The whole scan reads one snapshot. A session deleted from OpenCode stays in the index.
-pub fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
+priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
     let db = open_source(path)?
     defer db.close()
     let tables = ask(mut db, "SELECT name FROM sqlite_schema WHERE name IN ('session_v2', 'session_message', 'session_part')", [])?
@@ -56,7 +56,7 @@ pub fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan need
     scan
 }
 
-fn opencode_message(row: [sqlite.Value], session: contract.SessionOrigin) -> store.Message fails { std.json.Bad, Refusal } {
+priv fn opencode_message(row: [sqlite.Value], session: contract.SessionOrigin) -> store.Message fails { std.json.Bad, Refusal } {
     let kind = text(row[2])?
     let data = text(row[4])?
     let parts = text(row[5])?
@@ -83,7 +83,7 @@ fn opencode_message(row: [sqlite.Value], session: contract.SessionOrigin) -> sto
 }
 
 /// A person types only in root sessions, and not when a schedule, a goal or another session sent the prompt.
-fn prompt_origin(json: std.json.Cursor, session: contract.SessionOrigin) -> contract.MessageOrigin fails { std.json.Bad } {
+priv fn prompt_origin(json: std.json.Cursor, session: contract.SessionOrigin) -> contract.MessageOrigin fails { std.json.Bad } {
     if session == .Unknown { return .Unknown }
     if session == .Child { return .Synthetic }
     if json.opt_field("metadata")? is .Some(meta) {
@@ -95,7 +95,7 @@ fn prompt_origin(json: std.json.Cursor, session: contract.SessionOrigin) -> cont
 }
 
 /// The text an assistant showed. Older rows keep it inline instead of in parts.
-fn spoken(json: std.json.Cursor, parts: str) -> str fails { std.json.Bad } {
+priv fn spoken(json: std.json.Cursor, parts: str) -> str fails { std.json.Bad } {
     let list = std.json.Cursor.new(std.bytes.of_str(parts))
     if parts == "[]" {
         let .Some(inline) = json.opt_field("content")? else { return "" }
@@ -111,7 +111,7 @@ fn spoken(json: std.json.Cursor, parts: str) -> str fails { std.json.Bad } {
 }
 
 /// The sessions in the database at `path`, or none when it cannot be read.
-pub fn opencode_sessions(path: str) -> Set<str> needs { sqlite.Native } {
+priv fn opencode_sessions(path: str) -> Set<str> needs { sqlite.Native } {
     let out: Set<str> = Set.new()
     let db = open_source(path) catch {
         Refusal.Unreadable | Refusal.BadRecord | Refusal.UnsupportedSchema => return out,
