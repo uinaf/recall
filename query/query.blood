@@ -105,8 +105,7 @@ priv fn passage(mut s: store.Store, shown: str, expression: str) -> str needs { 
     let _ = s.ask("INSERT INTO temp.shown(body) VALUES (?)", [.Text(shown.clone())])?
     let found = s.ask("SELECT snippet(shown, 0, '', '', '…', 32) FROM temp.shown WHERE shown MATCH ?", [.Text(expression.clone())])?
     let line = one_line(if found.is_empty() { shown.clone() } else { text(found[0][0])? })
-    let (out, more) = cut(line, 0, contract.RESULT_CHARS)
-    if more { "$out…" } else { out }
+    if cut(line, 0, contract.RESULT_CHARS).1 { "${cut(line, 0, contract.RESULT_CHARS - 1).0}…" } else { line }
 }
 
 priv fn one_line(text: str) -> str {

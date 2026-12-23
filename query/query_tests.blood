@@ -149,7 +149,13 @@ test "each result shows the part that matches, without secrets" {
             say(mut s, LAST, "${"Filler words. ".repeat(100)}\n\nMove the harbour lights,\nplease. ${"More words. ".repeat(100)}")?
             let shown = search(mut s, demo(false), "harbour lights")?.results[0].excerpt.clone()
             assert shown.contains("Move the harbour lights, please.")
-            assert shown.starts_with("…") && shown.ends_with("…") && !cut(shown, 0, contract.RESULT_CHARS + 1).1
+            assert shown.starts_with("…") && shown.ends_with("…") && !cut(shown, 0, contract.RESULT_CHARS).1
+            for (length, whole) in [(292, true), (293, false)] {
+                say(mut s, LAST, "harbour ${"é".repeat(length)}")?
+                let shown = search(mut s, demo(false), "harbour")?.results[0].excerpt.clone()
+                assert !cut(shown, 0, contract.RESULT_CHARS).1 && cut(shown, 0, contract.RESULT_CHARS - 1).1
+                assert shown.ends_with("…") != whole
+            }
             say(mut s, LAST, "The harbour password is hunter2")?
             for terms in ["harbour password", "hunter2"] { assert search(mut s, demo(false), terms)?.results[0].excerpt == "The harbour password is [hidden]" }
         }?
