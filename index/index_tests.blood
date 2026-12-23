@@ -5,6 +5,8 @@ const THREAD: str = "00000000-0000-4000-8000-000000000001"
 @derive(Copy)
 struct Halt {}
 
+const OTHER: str = "00000000-0000-4000-8000-000000000002"
+
 fn change(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
     let db = sqlite.Db.open(path, .Create)?
     defer db.close()
@@ -61,12 +63,12 @@ test "a full scan is current until a source changes" {
             assert freshness(mut s)? == .Current
             for source in s.sources()? { assert source.complete() }
             let read = find(s.sources()?, "codex")?.read_ms
-            std.sys.Fs.write("$codex/history.jsonl", [10])?
+            put(codex, rollout(["First", "Second"]))?
             let .Some(ms) = read else { fail std.NotFound {} }
             assert freshness(mut s)? == .Stale(ms)
             let _ = run(mut s, both(opencode, codex))?
             assert freshness(mut s)? == .Current
-            assert bodies(mut s)? == ["First", "Keep the index local?", "Review the store"]
+            assert bodies(mut s)? == ["First", "Keep the index local?", "Review the store", "Second"]
         }?
     }
 }
@@ -165,13 +167,27 @@ test "history keeps its identity when its folder moves, and a second home gets i
         with_sources() { mut s, _opencode, codex =>
             let first = run(mut s, [Wanted { provider: .Codex, root: codex.clone() }])?[0].id
             std.sys.Fs.rename(codex, "$codex-moved")?
-            let moved = Wanted { provider: .Codex, root: "$codex-moved" }
-            assert run(mut s, [moved.clone()])?[0].id == first
-            put("$codex-other", rollout(["Elsewhere"]))?
-            let second = run(mut s, [moved, Wanted { provider: .Codex, root: "$codex-other" }])?
-            assert second[0].id == first
-            assert second[1].id != first
+            std.sys.Fs.make_dir_all("$codex-other/sessions")?
+            let other = rollout(["Elsewhere"]).replace(THREAD, OTHER)
+            std.sys.Fs.write("$codex-other/sessions/rollout-$OTHER.jsonl", std.bytes.of_str(other))?
+            let wanted = [Wanted { provider: .Codex, root: "$codex-other" }, Wanted { provider: .Codex, root: "$codex-moved" }]
+            for _ in 0..2 {
+                let found = run(mut s, wanted)?
+                assert found[0].id != first
+                assert found[1].id == first
+            }
             assert bodies(mut s)? == ["Elsewhere", "First"]
+        }?
+    }
+}
+
+test "a missing source is a gap and does not stop the next one" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let found = run(mut s, both("$opencode-gone", codex))?
+            assert found[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
+            assert found[1].scan == adapters.Scan { changed: 1 }
+            assert freshness(mut s)? == .Incomplete
         }?
     }
 }

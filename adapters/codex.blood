@@ -98,6 +98,40 @@ fn survey(root: str, exclude: [str], mut scan: Scan) -> Folders needs { std.sys.
     folders
 }
 
+/// Every rollout below `root`, with links left alone.
+fn rollouts(root: str) -> Vec<(str, std.sys.Stat)> needs { std.sys.Fs } {
+    let out: Vec<(str, std.sys.Stat)> = []
+    for name in FOLDERS {
+        for entry in std.fs_ops.walk_dir("$root/$name") ?? [] {
+            if entry.is_dir { continue }
+            let .Some(id) = rollout_id(entry.path) else { continue }
+            let stat = std.sys.Fs.lstat(entry.path) catch { std.sys.IoError { .. } => continue }
+            out.push((id, stat))
+        }
+    }
+    out
+}
+
+/// The threads that have a rollout below `root`.
+pub fn codex_sessions(root: str) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    for (id, _) in rollouts(root) { let _ = out.insert(id.clone()) }
+    out
+}
+
+/// Changes whenever a rollout below `root` appears, grows, moves away or is rewritten.
+pub fn codex_fingerprint(root: str) -> str needs { std.sys.Fs } {
+    let count: u64 = 0
+    let size: u64 = 0
+    let newest: i64 = 0
+    for (_, stat) in rollouts(root) {
+        count += 1
+        size += stat.len
+        if stat.modified.ns > newest { newest = stat.modified.ns }
+    }
+    "$count $size $newest"
+}
+
 /// The file to read when a thread has several. Codex unpacks `x.jsonl.zst` next to itself before
 /// it appends, so the plain file is newer. Two unrelated files are ambiguous.
 fn preferred(files: [Found]) -> Option<Found> {

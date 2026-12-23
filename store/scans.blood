@@ -47,3 +47,10 @@ ON CONFLICT(source_id) DO UPDATE SET read_ms = coalesce(excluded.read_ms, read_m
   fingerprint = excluded.fingerprint, gaps = excluded.gaps
 """, [.Text(source_id.clone()), moment(read_ms), moment(complete), .Text(fingerprint.clone()), .Text(gaps.clone())])?
 }
+
+/// The provider's own ID of every session in `source_id`.
+pub fn Store.session_ids(mut s: Store, source_id: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let out: Vec<str> = []
+    for row in s.db.query("SELECT native_id FROM sessions WHERE source_id = ?", [.Text(source_id.clone())])? { out.push(text(row[0])?) }
+    out
+}

@@ -109,3 +109,16 @@ fn spoken(json: std.json.Cursor, parts: str) -> str fails { std.json.Bad } {
     }
     out
 }
+
+/// The sessions in the database at `path`, or none when it cannot be read.
+pub fn opencode_sessions(path: str) -> Set<str> needs { sqlite.Native } {
+    let out: Set<str> = Set.new()
+    let db = open_source(path) catch {
+        Refusal.Unreadable | Refusal.BadRecord | Refusal.UnsupportedSchema => return out,
+    }
+    defer db.close()
+    for row in ask(mut db, "SELECT id FROM session_v2", []) ?? [] {
+        if row[0] is .Text(id) { let _ = out.insert(id.clone()) }
+    }
+    out
+}
