@@ -1,8 +1,9 @@
 Package {
     name: "sqlite"
     caps: []
+    test_caps: [.Env, .Fs]
     ffi: Ffi {
-        symbols: ["sqlite3_libversion_number", "sqlite3_compileoption_used"]
+        symbols: ["sqlite3_*", "memcpy"]
         common: Link {
             c_sources: ["vendor/sqlite3.c"]
             c_flags: [

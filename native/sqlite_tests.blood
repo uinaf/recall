@@ -1,5 +1,11 @@
 namespace sqlite
 
+fn memory() -> Db needs { Native } fails { Error } { Db.open(":memory:", .Create)? }
+
+fn code_of(r: Result<Vec<Vec<Value>>, Error>) -> i32 {
+    match r { .Ok(_) => 0, .Err(e) => e.code }
+}
+
 test "links the pinned SQLite" {
     provide { Native } { assert version() == "3.55.0" }
 }
@@ -9,5 +15,61 @@ test "links SQLite with FTS5 and without extension loading" {
         assert has_fts5()
         assert Native.compile_option_used(c"OMIT_LOAD_EXTENSION") == 1
         assert Native.compile_option_used(c"NOT_AN_OPTION") == 0
+    }
+}
+
+test "round-trips every supported value" {
+    provide { Native } {
+        let db = memory()?
+        defer db.close()
+        let values: Vec<Value> = [
+            .Null, .Int(std.i64.MIN), .Int(std.i64.MAX), .Real(0.5), .Text(""), .Text("a\0b"), .Text("çığ 日本語 🐦‍⬛"),
+        ]
+        let rows = db.query("SELECT ?, ?, ?, ?, ?, ?, ?", values)?
+        assert rows.len() == 1
+        assert rows[0] == values
+        assert db.query("SELECT typeof(?)", [.Text("")])? == [[.Text("text")]]
+    }
+}
+
+test "reports invalid input and stays usable" {
+    provide { Native } {
+        let db = memory()?
+        defer db.close()
+        assert code_of(try db.query("SELEC 1", [])) == 1
+        assert code_of(try db.query("SELECT ?", [])) == 21
+        assert code_of(try db.query("", [])) == 21
+        assert code_of(try db.query("SELECT 1 \0", [])) == 21
+        assert code_of(try db.query("SELECT x'00'", [])) == 21
+        assert code_of(try db.query("SELECT CAST(x'ff' AS TEXT)", [])) == 21
+        db.exec("CREATE TABLE t(x UNIQUE); INSERT INTO t VALUES (1)")?
+        assert code_of(try db.query("INSERT INTO t VALUES (?)", [.Int(1)])) == 2067
+        assert db.query("SELECT count(*) FROM t", [])? == [[.Int(1)]]
+    }
+}
+
+fn create(path: str) needs { Native } fails { Error } {
+    let db = Db.open(path, .Create)?
+    defer db.close()
+    db.exec("CREATE TABLE t(x)")?
+}
+
+fn write_read_only(path: str) -> i32 needs { Native } fails { Error } {
+    let db = Db.open(path, .ReadOnly)?
+    defer db.close()
+    code_of(try db.query("INSERT INTO t VALUES (1)", []))
+}
+
+test "refuses a missing database and writes through a read-only connection" {
+    provide { Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("recall-sqlite")?
+        defer { dir.close() ?? () }
+        let path = dir.join("db")?
+        let missing = try { write_read_only(path)? }
+        let created = try { create(path)? }
+        let refused = try { write_read_only(path)? }
+        assert (missing is .Err(e) && e.code == 14)
+        assert created is .Ok(_)
+        assert refused == .Ok(8)
     }
 }

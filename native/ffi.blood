@@ -1,0 +1,41 @@
+namespace sqlite
+
+const OPEN_READONLY: i32 = 1
+const OPEN_READWRITE: i32 = 2
+const OPEN_CREATE: i32 = 4
+const OPEN_EXRESCODE: i32 = 33554432
+const ROW: i32 = 100
+const DONE: i32 = 101
+const TRANSIENT: i64 = -1
+
+@repr(transparent) @derive(Copy)
+struct RawDb { addr: u64 }
+
+@repr(transparent) @derive(Copy)
+struct RawStmt { addr: u64 }
+
+pub extern service Native {
+    priv fn version_number() -> i32 = "sqlite3_libversion_number"
+    priv fn compile_option_used(name: std.ffi.CStr) -> i32 = "sqlite3_compileoption_used"
+    priv fn open(path: std.ffi.CStr, mut db: RawDb, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    priv fn close(db: RawDb) -> i32 = "sqlite3_close"
+    priv fn busy_timeout(db: RawDb, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    priv fn errmsg(db: RawDb) -> std.ffi.CStr = "sqlite3_errmsg"
+    priv fn errstr(code: i32) -> std.ffi.CStr = "sqlite3_errstr"
+    priv fn exec(db: RawDb, sql: std.ffi.CStr, callback: Option<std.ffi.Ptr<u8>>, ctx: Option<std.ffi.Ptr<u8>>, err: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_exec"
+    priv fn prepare(db: RawDb, sql: std.ffi.CStr, len: i32, mut stmt: RawStmt, tail: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    priv fn finalize(stmt: RawStmt) -> i32 = "sqlite3_finalize"
+    priv fn step(stmt: RawStmt) -> i32 = "sqlite3_step"
+    priv fn bind_count(stmt: RawStmt) -> i32 = "sqlite3_bind_parameter_count"
+    priv fn bind_null(stmt: RawStmt, index: i32) -> i32 = "sqlite3_bind_null"
+    priv fn bind_int(stmt: RawStmt, index: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    priv fn bind_real(stmt: RawStmt, index: i32, value: f64) -> i32 = "sqlite3_bind_double"
+    priv fn bind_text(stmt: RawStmt, index: i32, @ptr text: [u8], len: i32, destructor: i64) -> i32 = "sqlite3_bind_text"
+    priv fn column_count(stmt: RawStmt) -> i32 = "sqlite3_column_count"
+    priv fn column_type(stmt: RawStmt, index: i32) -> i32 = "sqlite3_column_type"
+    priv fn column_int(stmt: RawStmt, index: i32) -> i64 = "sqlite3_column_int64"
+    priv fn column_real(stmt: RawStmt, index: i32) -> f64 = "sqlite3_column_double"
+    priv fn column_text(stmt: RawStmt, index: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
+    priv fn column_bytes(stmt: RawStmt, index: i32) -> i32 = "sqlite3_column_bytes"
+    priv fn copy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, len: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy"
+}

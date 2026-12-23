@@ -1,0 +1,6 @@
+Package {
+    name: "probe"
+    entry: "probe.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "sqlite", caps: [], allow_ffi: true }]
+}

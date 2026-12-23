@@ -17,4 +17,6 @@ run = [
   "blood test",
   "blood build recall.main -o dist/recall",
   "build/smoke.sh dist/recall",
+  "blood build probe.main -o dist/probe",
+  "dist/probe",
 ]
