@@ -90,6 +90,13 @@ pub fn Store.ask(mut s: Store, sql: str, params: [sqlite.Value]) -> Vec<Vec<sqli
     s.db.query(sql, params)?
 }
 
+/// Runs `body` on one committed state, even while another process writes.
+pub fn Store.lookup<T>(mut s: Store, body: |mut Store| -> T from { body } fails E) -> T needs { sqlite.Native } fails { sqlite.Error, E } requires !s.updating {
+    s.db.exec("BEGIN")?
+    defer { let _ = try s.db.exec("ROLLBACK") }
+    body(mut s)?
+}
+
 /// The number of committed updates.
 pub fn Store.generation(mut s: Store) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } { committed(mut s.db)? }
 

@@ -35,8 +35,12 @@ fn Scope.params(s: Scope) -> Vec<sqlite.Value> {
 /// cannot influence it.
 pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let expression = match_expression(keywords)?
+    s.lookup() { mut s => ranked(mut s, scope, expression)? }?
+}
+
+/// The text table is temporary, so ending the lookup drops it.
+fn ranked(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     let _ = s.ask("CREATE VIRTUAL TABLE temp.prompts USING fts5(body, tokenize = 'porter unicode61')", [])?
-    defer { let _ = try { let _ = s.ask("DROP TABLE temp.prompts", [])? } }
     let _ = s.ask("INSERT INTO temp.prompts(rowid, body) SELECT m.key, m.body $VISIBLE", scope.params())?
     let out: Vec<contract.Reference> = []
     for row in s.ask("""
@@ -44,7 +48,7 @@ SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms
 FROM temp.prompts p JOIN messages m ON m.key = p.rowid JOIN sessions s ON s.id = m.session_id
 JOIN sources x ON x.id = s.source_id
 WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
-""", [.Text(expression), .Int(contract.MAX_RESULTS.to_i64())])? {
+""", [.Text(expression.clone()), .Int(contract.MAX_RESULTS.to_i64())])? {
         out.push(contract.Reference {
             id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
             index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
@@ -56,6 +60,10 @@ WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
 
 /// The prompt `id`, or with `reply` the last thing the assistant said before the next prompt.
 pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    s.lookup() { mut s => turn(mut s, scope, id, reply)? }?
+}
+
+fn turn(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = scope.params()
     params.push(.Text(id.clone()))
     let found = s.ask("SELECT m.body, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?

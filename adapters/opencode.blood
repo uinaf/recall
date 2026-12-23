@@ -1,7 +1,7 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-const OPENCODE_READER: i64 = 1
+const OPENCODE_READER: i64 = 2
 
 const OPENCODE_SESSIONS: str = """
 SELECT s.id, s.directory, s.parent_id, json_array(?, s.directory, s.parent_id, m.n, m.edited, m.seq, p.n, p.edited)

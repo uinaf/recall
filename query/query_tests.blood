@@ -150,6 +150,21 @@ test "matches word stems and orders by rank, then newest" {
     }
 }
 
+test "a lookup sees one state while the index changes" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            s.lookup() { mut s =>
+                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false }
+                say(mut s, REPLIED, "Changed")?
+                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false }
+            }?
+            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Changed", truncated: false }
+            assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
+            assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
+        }?
+    }
+}
+
 test "writes dates in UTC" {
     assert date(1767348000000) == "2026-01-02T10:00:00Z"
     assert date(1767348000999) == "2026-01-02T10:00:00Z"
