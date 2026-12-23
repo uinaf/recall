@@ -83,7 +83,9 @@ priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys
         "search" => {
             let request = parse(args[1..])?
             if request.id is .Some(_) || request.part is .Some(_) || request.from is .Some(_) { fail wrong(.BadArguments) }
-            search(within(request)?, keywords()?)?
+            let scope = within(request)?
+            scope.callers = callers()
+            search(scope, keywords()?)?
         }
         "read" => {
             let request = parse(args[1..])?
@@ -158,6 +160,19 @@ priv fn scope_of(request: Request) -> query.Scope needs { std.sys.Env, std.sys.F
     if resolved == "/" { fail Failed { code: .InvalidInput } }
     let repository = repository.around(resolved, std.sys.Env.var("HOME") ?? "/")
     query.Scope { workspaces: (path, resolved), repository, all: request.all }
+}
+
+/// The sessions that recall runs in, as their harnesses say. One harness can start another.
+priv fn callers() -> Vec<(str, str)> needs { std.sys.Env } {
+    let out: Vec<(str, str)> = []
+    let harnesses: [(str, adapters.Provider); 4] = [
+        ("OPENCODE_SESSION_ID", .OpenCode), ("CLAUDE_CODE_SESSION_ID", .ClaudeCode),
+        ("CODEX_THREAD_ID", .Codex), ("ANTIGRAVITY_CONVERSATION_ID", .Antigravity),
+    ]
+    for (variable, provider) in harnesses {
+        if std.sys.Env.var(variable) is .Some(id) { out.push((provider.name(), id)) }
+    }
+    out
 }
 
 priv const MAX_INPUT: u64 = 4096

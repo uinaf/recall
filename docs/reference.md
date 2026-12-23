@@ -24,6 +24,21 @@ A conversation belongs to the folder where it started, even if the agent changed
 
 Two folders belong to one repository when their `origin` has the same address. A fork is another repository. Without a remote, only linked worktrees belong together. `recall index` saves this, so a conversation stays with its repository after its folder is gone. It cannot follow a repository that was renamed: use the old folder as `--workspace`.
 
+`recall search` leaves out the conversation that it runs in, with its subagents. The agent names that conversation in a variable:
+
+| Agent | Variable |
+| --- | --- |
+| OpenCode | `OPENCODE_SESSION_ID` |
+| Claude Code | `CLAUDE_CODE_SESSION_ID` |
+| Codex | `CODEX_THREAD_ID` |
+| Antigravity | `ANTIGRAVITY_CONVERSATION_ID` |
+
+If one agent runs inside another, Recall leaves out both conversations. A fork is another conversation, so its copies of your prompts stay. An ID that is not in the index, such as that of a new subagent, changes nothing. `recall read` ignores these variables. To search the current conversation too, unset the variable:
+
+```sh
+echo 'index local' | env -u CLAUDE_CODE_SESSION_ID recall search --workspace ~/acme
+```
+
 A second `recall index` waits up to 10 minutes for the first one. Lookups never wait and never write.
 
 ## Errors

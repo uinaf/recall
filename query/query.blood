@@ -9,6 +9,8 @@ pub struct Scope {
     pub repository: repository.Names = repository.Names {}
     /// Also show prompts that no person typed: delegated, automated or of unknown origin.
     pub all: bool = false
+    /// The provider and native ID of each session that asks. A search leaves out their conversations.
+    pub callers: Vec<(str, str)> = []
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -84,6 +86,7 @@ pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Found needs { 
         let out = Found { here: Matches { results: [] }, elsewhere: Matches { results: [] } }
         if kept.is_empty() { return out }
         let params = bindings(mut s, scope)?
+        leave_out(mut s, scope.callers)?
         gather(mut s, "prompts", "SELECT 1 WHERE 0", HERE, params[..3])?
         out.here = matches(mut s, "prompts", kept, true)?
         if params[3] == .Null && params[4] == .Null { return out }
@@ -112,6 +115,23 @@ priv fn matches(mut s: store.Store, table: str, terms: [str], or_weak: bool) -> 
     Matches { weak: !results.is_empty(), results }
 }
 
+/// Lists the sessions that [[gather]] skips: those of `callers`, all above them and all below those. A
+/// fork has no parent, so it stays. UNION drops repeats, which ends the walk when parents form a circle.
+priv fn leave_out(mut s: store.Store, callers: [(str, str)]) needs { sqlite.Native } fails { sqlite.Error } {
+    let _ = s.ask("CREATE TEMP TABLE own(id TEXT PRIMARY KEY)", [])?
+    for (provider, native_id) in callers {
+        let _ = s.ask("""
+INSERT OR IGNORE INTO temp.own WITH RECURSIVE
+  above(id) AS (
+    SELECT s.id FROM sessions s JOIN sources x ON x.id = s.source_id WHERE x.provider = ? AND s.native_id = ?
+    UNION SELECT s.parent_id FROM above a JOIN sessions s ON s.id = a.id WHERE s.parent_id IS NOT NULL
+  ),
+  family(id) AS (SELECT id FROM above UNION SELECT s.id FROM family f JOIN sessions s ON s.parent_id = f.id)
+SELECT id FROM family
+""", [.Text(provider.clone()), .Text(native_id.clone())])?
+    }
+}
+
 /// The text table is temporary, so ending the lookup drops it. A forked session repeats earlier
 /// prompts with their time, and only one session's copy counts.
 /// The table is slow to fill unless keys arrive in order.
@@ -121,7 +141,8 @@ priv fn gather(mut s: store.Store, table: str, without: str, group: str, params:
 INSERT INTO temp.$table(rowid, body) SELECT key, body FROM (
   SELECT key, body, min(id) FROM (
     SELECT m.key, m.id, m.body, m.time_ms, x.provider,
-      row_number() OVER (PARTITION BY m.session_id, m.body, m.time_ms ORDER BY m.ordinal) AS nth $VISIBLE AND $group AND NOT EXISTS ($without)
+      row_number() OVER (PARTITION BY m.session_id, m.body, m.time_ms ORDER BY m.ordinal) AS nth $VISIBLE AND $group
+        AND s.id NOT IN (SELECT id FROM temp.own) AND NOT EXISTS ($without)
   ) GROUP BY provider, body, coalesce(time_ms, id), nth
 ) ORDER BY key
 """, params)?
