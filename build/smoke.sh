@@ -139,3 +139,16 @@ broken index >/dev/null
 if broken doctor | grep -q '"next"'; then echo "doctor repeats advice after a retry" >&2; exit 1; fi
 echo more >>"$home/broken/.local/share/opencode/opencode.db"
 broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores a source that changed" >&2; exit 1; }
+
+rm -rf "$home/broken"
+mkdir -p "$home/broken/.codex/sessions"
+echo x >"$home/broken/.codex/state_5.sqlite"
+broken index >/dev/null
+chmod a-x "$home/broken/.codex"
+broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores lost access" >&2; exit 1; }
+broken index >/dev/null || { echo "one source without access stops the run" >&2; exit 1; }
+broken doctor >"$home/reply"
+chmod u+x "$home/broken/.codex"
+grep -q '"reason":"unreadable"' "$home/reply" || { cat "$home/reply" >&2; exit 1; }
+if grep -q '"next"' "$home/reply"; then echo "doctor repeats advice without access" >&2; exit 1; fi
+broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores restored folder access" >&2; exit 1; }
