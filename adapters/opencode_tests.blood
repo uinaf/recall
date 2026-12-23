@@ -8,7 +8,7 @@ fn change(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
 
 fn scan(mut s: store.Store, path: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     s.update() { mut s =>
-        s.put_source("local-1", "opencode", "laptop", .Some(path.clone()))?
+        s.put_source("local-1", "opencode", .Some(path.clone()))?
         Provider.OpenCode.scan(mut s, "local-1", path, Options {})?
     }?
 }
@@ -23,7 +23,7 @@ fn rows(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.E
         match r {
             .Session { id, native_id, origin, .. } => { sessions.insert(id.clone(), "$native_id/${name(origin)}") }
             .Message { session_id, role, origin, body, .. } => {
-                out.push("${sessions.lookup(session_id) ?? ""}/${name(role)}/${name(origin)}/$body")
+                out.push("${sessions.get_cloned(session_id) ?? ""}/${name(role)}/${name(origin)}/$body")
             }
             _ => {}
         }
@@ -144,6 +144,8 @@ test "one unreadable session keeps its content and does not stop the others" {
             assert scan(mut s, source)? == want
             assert rows(mut s)?[3] == "ses_root/root/system/synthetic/Newer work"
             assert rows(mut s)?[6] == "ses_side/root/user/original/Review the store"
+            assert scan(mut s, source)? == Scan { unchanged: 1, gaps: want.gaps.clone() }
+            change(source, "UPDATE session_message SET data = '{' WHERE id = 'msg_9'")?
             assert scan(mut s, source)? == Scan { unchanged: 1, gaps: want.gaps.clone() }
             change(source, "UPDATE session_message SET data = '{\"text\":\"Fine\"}', seq = -1 WHERE id = 'msg_9'")?
             assert scan(mut s, source)? == Scan { unchanged: 1, gaps: want.gaps.clone() }

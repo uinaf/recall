@@ -60,8 +60,18 @@ test "answers the worked example" {
         with_history() { mut s =>
             let found = search(mut s, demo(false), "index local")?
             assert std.json.encode(contract.SearchReply { results: found }) == std.sys.Fs.read_text("fixtures/common/search.json")?.trim()
-            assert read(mut s, demo(false), ASKED, false)? == .Shown { text: "Keep the index local?", truncated: false }
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false }
+            assert read(mut s, demo(false), ASKED, false)? == .Shown { text: "Keep the index local?", truncated: false, partial: false }
+            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: false }
+        }?
+    }
+}
+
+test "says when a source had only part of a message" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            change(mut s, "UPDATE messages SET partial = 1 WHERE id = ?", [.Text(REPLIED)])?
+            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: true }
+            assert read(mut s, demo(false), ASKED, false)? == .Shown { text: "Keep the index local?", truncated: false, partial: false }
         }?
     }
 }
@@ -101,6 +111,10 @@ test "a reply never comes from a later turn" {
             assert missed(mut s, demo(false), ASKED, true)? == .Some(.NoReply)
             change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = ?", [.Text(REPLIED)])?
             assert missed(mut s, demo(false), ASKED, true)? == .None
+            change(mut s, "UPDATE messages SET role = 'system', metadata = '{\"command\":true}' WHERE id = ?", [.Text(REPLIED)])?
+            assert missed(mut s, demo(false), ASKED, true)? == .Some(.NoReply)
+            change(mut s, "UPDATE messages SET metadata = '{}' WHERE id = ?", [.Text(REPLIED)])?
+            assert missed(mut s, demo(false), ASKED, true)? == .None
         }?
     }
 }
@@ -111,9 +125,9 @@ test "withholds secrets before cutting the text" {
             say(mut s, REPLIED, "${"é".repeat(600)} the password is x")?
             assert read(mut s, demo(false), ASKED, true)? == .Withheld
             say(mut s, REPLIED, "é".repeat(480))?
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "é".repeat(480), truncated: false }
+            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "é".repeat(480), truncated: false, partial: false }
             say(mut s, REPLIED, "é".repeat(481))?
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "é".repeat(480), truncated: true }
+            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "é".repeat(480), truncated: true, partial: false }
         }?
     }
 }
@@ -161,11 +175,11 @@ test "a lookup sees one state while the index changes" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             s.lookup() { mut s =>
-                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false }
+                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: false }
                 say(mut s, REPLIED, "Changed")?
-                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false }
+                assert turn(mut s, demo(false), ASKED, true)? == .Shown { text: "Yes. Use SQLite.", truncated: false, partial: false }
             }?
-            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Changed", truncated: false }
+            assert read(mut s, demo(false), ASKED, true)? == .Shown { text: "Changed", truncated: false, partial: false }
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED]
         }?

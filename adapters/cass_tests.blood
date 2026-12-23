@@ -32,7 +32,7 @@ test "copies a cass export under the IDs of live sessions" {
             assert is_cass(EXPORT)?
             assert !is_cass("fixtures/common/archive-v1.jsonl")?
             let .Some(copied) = copy_cass(mut s, EXPORT)? else { fail std.NotFound {} }
-            assert copied.counts == contract.Counts { source: 2, session: 4, message: 12, provenance: 12 }
+            assert copied.counts == contract.Counts { source: 2, session: 4, message: 12 }
             assert lines_of(mut s)? == expected()
             for row in s.ask("SELECT metadata FROM messages WHERE role = 'tool' ORDER BY ordinal", [])? {
                 let .Text(kept) = row[0].clone() else { fail std.NotFound {} }
@@ -119,6 +119,27 @@ test "keeps the longest copy of a session that cass read twice" {
             let .Some(copied) = copy_cass(mut s, path)? else { fail std.NotFound {} }
             assert copied.counts.session == 3
             assert lines_of(mut s)? == expected()[..10]
+        }?
+    }
+}
+
+test "keeps extra data that is not JSON as text, and refuses a negative position" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_export() { mut s, path =>
+            let whole = std.sys.Fs.read_text(EXPORT)?
+            let lines = whole.lines()
+            let at = 0u64
+            for i in 0..lines.len() { if lines[i].contains("Rename the binary") { at = i } }
+            let row = lines[at]
+            let odd = row.replace("{\"kind\":\"null\"}", "{\"kind\":\"text\",\"value\":\"not\\nJSON\"}")
+            assert odd != row
+            put(path, resealed(whole.replace(row, odd))?)?
+            assert copy_cass(mut s, path)? is .Some(_)
+            s.each_record() { r => assert contract.Record.decode(r.encode()) is .Some(_) }?
+            let early = row.replace("{\"kind\":\"integer\",\"value\":1}", "{\"kind\":\"integer\",\"value\":-1}")
+            assert early != row
+            put(path, resealed(whole.replace(row, early))?)?
+            assert copy_cass(mut s, path)? is .None
         }?
     }
 }

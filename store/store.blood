@@ -15,6 +15,8 @@ pub enum Problem {
     Corrupt,
 }
 
+priv const TRIES: u64 = 20
+
 pub linear struct Store { priv db: sqlite.Db, priv updating: bool }
 
 /// One conversation as an adapter reports it.
@@ -37,7 +39,7 @@ pub struct Message {
     pub body: str
     pub time_ms: Option<i64>
     pub metadata: str
-    pub kind: contract.ProvenanceKind
+    pub kind: contract.Kind
     pub partial: bool
 }
 
@@ -47,7 +49,7 @@ pub fn Message.id(m: Message, session: Session) -> str {
     contract.derive_id("m", [session.source_id.clone(), session.native_id.clone(), m.native_key.clone()])
 }
 
-/// Opens the index for writing. A new index is readable only by its owner.
+/// Opens the index for writing, readable only by its owner.
 pub fn Store.create(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, Problem, std.sys.IoError } {
     if !std.sys.Fs.exists(path)? {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?
@@ -55,13 +57,29 @@ pub fn Store.create(path: str) -> Store needs { sqlite.Native, std.sys.Fs } fail
     }
     let db = sqlite.Db.open(path, .ReadWrite)?
     errdefer db.close()
-    if pragma(mut db, "page_count")? == 0 { sqlite.make_private(path)? }
     db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL")?
     migrate(mut db)?
     let _ = committed(mut db)?
-    let _ = db.query("PRAGMA journal_mode = WAL", [])?
+    keep_log(mut db) { mut db => db.exec("BEGIN IMMEDIATE; COMMIT")? }?
     db.persist_log()?
+    for file in [path.clone(), "$path-wal", "$path-shm"] {
+        if std.sys.Fs.exists(file)? && std.sys.Fs.stat(file)?.mode % 64 != 0 { sqlite.make_private(file)? }
+    }
     Store { db: move db, updating: false }
+}
+
+/// Switches to a write-ahead log. SQLite refuses the switch at once while another run writes, without
+/// its usual wait. So `wait` waits for that writer before the next try.
+priv fn keep_log(mut db: sqlite.Db, wait: |mut sqlite.Db| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, E } {
+    for _ in 0..TRIES {
+        let _ = db.query("PRAGMA journal_mode = WAL", []) catch { e => {
+            if !e.busy() { fail e }
+            wait(mut db)?
+            continue
+        } }
+        return
+    }
+    let _ = db.query("PRAGMA journal_mode = WAL", [])?
 }
 
 /// Opens an existing index for lookups. It never creates, upgrades or changes one.

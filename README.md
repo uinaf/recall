@@ -19,10 +19,49 @@ recall read m7 --workspace "$PWD" --reply
 
 `m7` stands in for an ID returned by search. An assistant reply can describe an intended change. Check the implementation before reporting that it shipped.
 
-- Only `recall index` writes. Run it again to pick up new conversations.
-- A reply with a `snapshot` time may miss anything newer than that time.
+- Lookups never change the index. Run `recall index` again to pick up new conversations.
+- A reply with a `snapshot` time may miss anything newer than that time. With `unknown`, it may miss anything.
+- `"withheld":true` means that the text may hold a secret, so recall does not show it.
+- A conversation belongs to the folder where it started, even if the agent changed folder later.
 - `recall doctor` shows what the index covers and which agents it cannot read.
 - Replies are JSON on standard output. `recall --help` lists every option.
+
+A second `recall index` waits up to 10 minutes for the first one and says so on standard error. Lookups never wait for it. Until a first run has read some history, they answer `incomplete_index`.
+
+## Errors
+
+An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","reason":"too_many_keywords"}}`. When a command can help, `next` has it.
+
+| Exit | `code` | Meaning |
+| --- | --- | --- |
+| 0 | none | The command worked, even if it found nothing or withheld the text. |
+| 1 | `internal` | Recall could not do its work. Standard error may say why. |
+| 2 | `invalid_input` | The command or its input is wrong. `reason` says how. |
+| 3 | `unavailable` | No such prompt in this workspace. |
+| 3 | `no_reply` | The prompt has no reply. |
+| 4 | `incomplete_index` | No history has been read yet. |
+| 5 | `invalid_archive` | The archive is damaged, empty or not an archive. |
+| 6 | `conflict` | A skill that recall did not write, or that you edited, is in the way. |
+| 7 | `busy` | Another run still writes. Try again later. |
+| 8 | `damaged` | The index is damaged. |
+
+`reason` is one of `unknown_command`, `bad_arguments`, `bad_workspace`, `bad_home`, `no_keywords`, `too_many_keywords`, `input_too_long`, `not_text`, `not_found` or `in_use`. Only the first two print the usage on standard error.
+
+### Recover a damaged index
+
+Recall never deletes a damaged index. `move_away` in the reply names its folder. Move the whole folder, because the files beside `index.db` can hold history too. Then index again:
+
+```sh
+mv ~/.local/share/recall ~/recall-damaged
+recall index
+```
+
+If some of the original history is gone, restore an archive first, and then index:
+
+```sh
+recall restore ~/recall-archives/recall-000001.jsonl --to ~/.local/share/recall
+recall index
+```
 
 ## Teach your agent
 
@@ -47,14 +86,15 @@ recall restore ~/recall-archives/recall-000001.jsonl --to ~/recall-restored
 RECALL_HOME=~/recall-restored recall doctor
 ```
 
-- Export refuses an index with gaps, and keeps the newest two archives.
+- Export works with conversations that could not be read. Its reply counts them as `gaps`, and the archive has what the index knew before.
+- Export keeps the newest two good archives, and never deletes a damaged one.
 - Restore only fills a new index. It never changes the files that the agents own.
-- Restore also reads a file from `cass archive export`. Cass shortened and redacted some text, so those messages are marked partial. A later `recall index` replaces every session whose original still exists.
+- Restore also reads a file from `cass archive export`. Cass shortened and redacted some text, so those messages are marked partial. A later `recall index` replaces a session when it finds the original transcript.
 - Archives are plain text that only you can read. Encrypt them before they leave the machine.
 
 ## Privacy
 
-The index holds private text. It lives in `~/.local/share/recall`, or in `RECALL_HOME`.
+The index holds private text. It lives in `RECALL_HOME`, or else in `recall` below `XDG_DATA_HOME`, which is `~/.local/share` by default.
 
 ## Build
 

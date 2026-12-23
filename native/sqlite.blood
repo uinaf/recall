@@ -5,6 +5,12 @@ namespace sqlite
 @derive(std.Eq, std.Show)
 pub struct Error { pub code: i32, pub message: str }
 
+/// Whether another connection holds the database, so that trying again can work.
+pub fn Error.busy(e: Error) -> bool { let kind = e.code % 256; kind == 5 || kind == 6 }
+
+/// Whether the file is broken or is not a database.
+pub fn Error.damaged(e: Error) -> bool { let kind = e.code % 256; kind == 11 || kind == 26 }
+
 /// A column or parameter. `Opaque` is a column that holds a blob, or text that is not UTF-8.
 @derive(std.Eq, std.Show)
 pub enum Value { Null, Int(i64), Real(f64), Text(str), Opaque }

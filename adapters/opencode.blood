@@ -23,7 +23,7 @@ ORDER BY m.seq
 /// Copies every changed session of the OpenCode database at `path` into the current update of `s`.
 ///
 /// The whole scan reads one snapshot. A session deleted from OpenCode stays in the index.
-priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
+priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, Refusal } {
     let db = open_source(path)?
     defer db.close()
     let tables = ask(mut db, "SELECT name FROM sqlite_schema WHERE name IN ('session_v2', 'session_message', 'session_part')", [])?
@@ -39,12 +39,17 @@ priv fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan nee
         let session = store.Session {
             source_id: source_id.clone(),
             native_id: native_id.clone(),
-            workspace: text(row[1])?,
-            parent_native_id: maybe_text(row[2])?,
+            workspace: match row[1] { .Text(folder) => folder.clone(), _ => "" },
+            parent_native_id: maybe_text(row[2]) ?? .None,
             origin: match row[2] { .Null => .Root, .Text(id) => if id.is_empty() { .Unknown } else { .Child }, _ => .Unknown },
         }
+        let found = db.query(OPENCODE_MESSAGES, [.Text(native_id.clone())]) catch { sqlite.Error { message, .. } => {
+            if message != "malformed JSON" { fail .Unreadable }
+            scan.gap(native_id, .Malformed)
+            continue
+        } }
         let messages: Vec<store.Message> = []
-        let readable = for m in ask(mut db, OPENCODE_MESSAGES, [.Text(native_id.clone())])? {
+        let readable = for m in found {
             messages.push(opencode_message(m, session.origin) catch {
                 std.json.Bad { .. } => break false,
                 Refusal.BadRecord => break false,
@@ -111,7 +116,7 @@ priv fn spoken(json: std.json.Cursor, parts: str) -> str fails { std.json.Bad } 
 }
 
 /// The sessions in the database at `path`, or none when it cannot be read.
-priv fn opencode_sessions(path: str) -> Set<str> needs { sqlite.Native } {
+priv fn opencode_sessions(path: str) -> Set<str> needs { sqlite.Native, std.sys.Fs } {
     let out: Set<str> = Set.new()
     let db = open_source(path) catch {
         Refusal.Unreadable | Refusal.BadRecord | Refusal.UnsupportedSchema => return out,

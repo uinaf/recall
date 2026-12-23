@@ -47,8 +47,20 @@ fn Scan.gap(mut scan: Scan, session: str, reason: Reason) {
     scan.gaps.push(Gap { session: session.clone(), reason })
 }
 
-/// Stores `messages` with `cursor`, or records why it could not.
+/// Records a gap when the folder that holds the history is gone although the index has some of it.
+fn Scan.missing(mut scan: Scan, mut s: store.Store, source_id: str) needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    if !s.session_ids(source_id)?.is_empty() { scan.gap("", .Unreadable) }
+}
+
+/// Stores `messages` with `cursor`, or records why it could not. What no archive can hold must not
+/// get into the index, because it would block every export.
 fn Scan.commit(mut scan: Scan, mut s: store.Store, session: store.Session, messages: [store.Message], cursor: str) needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    for m in messages {
+        if m.ordinal > contract.MAX_COUNT || !contract.is_metadata(m.metadata) {
+            scan.gap(session.native_id, .Malformed)
+            return
+        }
+    }
     let collided = false
     s.replace_session(session, messages) catch { store.Problem.Collision => { collided = true }, _ => ? }
     if collided {
@@ -64,8 +76,10 @@ priv fn ask(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) -> Vec<Vec<sqli
     db.query(sql, params) catch { sqlite.Error { .. } => fail .Unreadable }
 }
 
-/// Opens a source database and keeps one snapshot of it.
-priv fn open_source(path: str) -> sqlite.Db needs { sqlite.Native } fails { Refusal } {
+/// Opens a source database and keeps one snapshot of it. SQLite would wait forever on a named pipe.
+priv fn open_source(path: str) -> sqlite.Db needs { sqlite.Native, std.sys.Fs } fails { Refusal } {
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail .Unreadable }
+    if stat.kind != .File { fail .Unreadable }
     let db = sqlite.Db.open(path, .ReadOnly) catch { sqlite.Error { .. } => fail .Unreadable }
     errdefer db.close()
     let _ = ask(mut db, "BEGIN", [])?

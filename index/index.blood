@@ -12,32 +12,39 @@ pub struct Outcome { pub id: str, pub provider: adapters.Provider, pub scan: ada
 @derive(Copy, std.Eq, std.Show)
 pub enum Freshness {
     Current,
-    /// Something changed or could not be read after this time, in milliseconds.
-    Stale(i64),
-    /// A source has never been read, or history on this machine has no source.
+    /// Something changed or could not be read after this time, in milliseconds. There is no time when
+    /// a source has always had gaps, was never read or is not in the index.
+    Stale(Option<i64>),
+    /// No source has been read.
     Incomplete,
 }
 
 /// The history that this machine's agents keep in `places`, without the ones that do not exist.
-priv fn present(places: [Wanted]) -> Vec<Wanted> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn present(places: [Wanted]) -> Vec<Wanted> needs { std.sys.Fs } {
     let out: Vec<Wanted> = []
-    for w in places { if std.sys.Fs.exists(w.root)? { out.push(w.clone()) } }
+    for w in places { if there(w.root) { out.push(w.clone()) } }
     out
 }
 
+/// Whether something is at `path`, as far as anyone can tell. A closed folder may still hold it.
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? true }
+
+/// `path` without links, or as it is written while it cannot be reached.
+priv fn settled(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
 /// Whether every one of `places` that exists has a source. An index that was only restored stands
 /// for the machine it came from, so nothing is missing from it.
-priv fn covers(sources: [store.Source], places: [Wanted]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn covers(sources: [store.Source], places: [Wanted]) -> bool needs { std.sys.Fs } {
     let roots: Set<str> = Set.new()
     for source in sources { if source.root is .Some(root) { let _ = roots.insert(root.clone()) } }
     if roots.is_empty() { return true }
-    for w in present(places)? { if !roots.contains(std.sys.Fs.resolve(w.root)?) { return false } }
+    for w in present(places) { if !roots.contains(settled(w.root)) { return false } }
     true
 }
 
 /// Indexes `places`, then every source from an earlier run that they do not cover.
-pub fn refresh(mut s: store.Store, places: [Wanted], recover: bool) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
-    let out = run(mut s, present(places)?)?
+pub fn refresh(mut s: store.Store, places: [Wanted], recover: bool) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.os.Errno } {
+    let out = run(mut s, present(places))?
     let done: Set<str> = Set.new()
     for o in out { let _ = done.insert(o.id.clone()) }
     let rest: Vec<Wanted> = []
@@ -52,18 +59,20 @@ pub fn refresh(mut s: store.Store, places: [Wanted], recover: bool) -> Vec<Outco
 }
 
 /// Indexes each source in its own update, so one bad source cannot hold back the others.
-pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
+pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.os.Errno } {
     forget(mut s, wanted)?
     let out: Vec<Outcome> = []
     for w in wanted {
-        let root = std.sys.Fs.resolve(w.root) catch { std.sys.IoError { .. } => w.root.clone() }
+        let root = settled(w.root)
         let at = std.sys.Clock.wall().ns / 1000000
-        let seen = look(w.provider, root)
+        let options = w.options
+        if recovering(mut s, w.provider)? { options.recover = true }
+        let seen = look(w.provider, root, options.recover)
         let refused: Option<adapters.Reason> = .None
         let outcome = s.update() { mut s =>
             let id = bind(mut s, w.provider, root)?
-            s.put_source(id, w.provider.name(), id, .Some(root.clone()))?
-            let scan = w.provider.scan(mut s, id, root, w.options)?
+            s.put_source(id, w.provider.name(), .Some(root.clone()))?
+            let scan = w.provider.scan(mut s, id, root, options)?
             s.put_scan(id, .Some(at), seen, std.json.encode(scan.gaps))?
             Outcome { id, provider: w.provider, scan }
         } catch {
@@ -77,7 +86,7 @@ pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.
             outcome.scan.gaps = [adapters.Gap { session: "", reason }]
             outcome.id = s.update() { mut s =>
                 let id = bind(mut s, w.provider, root)?
-                s.put_source(id, w.provider.name(), id, .Some(root.clone()))?
+                s.put_source(id, w.provider.name(), .Some(root.clone()))?
                 s.put_scan(id, .None, seen, std.json.encode(outcome.scan.gaps))?
                 id
             }?
@@ -90,11 +99,11 @@ pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.
 priv fn blank(provider: adapters.Provider) -> Outcome { Outcome { id: "", provider, scan: adapters.Scan {} } }
 
 /// Drops sources that were never read, are gone and are no longer wanted, such as a mistyped path.
-priv fn forget(mut s: store.Store, wanted: [Wanted]) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+priv fn forget(mut s: store.Store, wanted: [Wanted]) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
     let gone: Vec<str> = []
     for known in s.sources()? {
         let .Some(root) = known.root else { continue }
-        if known.read_ms is .Some(_) || std.sys.Fs.exists(root)? { continue }
+        if known.read_ms is .Some(_) || there(root) { continue }
         let still = false
         for w in wanted { if w.root == root { still = true } }
         if !still { gone.push(known.id.clone()) }
@@ -105,7 +114,7 @@ priv fn forget(mut s: store.Store, wanted: [Wanted]) needs { sqlite.Native, std.
 
 /// The source that already owns `root`. A source that was restored or whose root is gone continues at `root` when
 /// `root` holds one of its sessions, because then the history moved.
-priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
+priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.os.Errno } {
     let orphans: Vec<str> = []
     let unread: Option<str> = .None
     for known in s.sources()? {
@@ -119,7 +128,7 @@ priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str 
             unread = .Some(known.id.clone())
             continue
         }
-        if !std.sys.Fs.exists(old)? { orphans.push(known.id.clone()) }
+        if !there(old) { orphans.push(known.id.clone()) }
     }
     if !orphans.is_empty() {
         let here = provider.sessions(root)
@@ -138,26 +147,39 @@ priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str 
 }
 
 /// How far lookups can trust the index on a machine that keeps its history in `places`.
-pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
     let sources = s.sources()?
-    if sources.is_empty() || !covers(sources, places)? { return .Incomplete }
-    let oldest: Option<i64> = .None
+    let oldest: i64 = std.i64.MAX
+    let timed = covers(sources, places)
+    let stale = !timed
+    let usable = false
     for source in sources {
-        let .Some(root) = source.root else { continue }
-        let .Some(read) = source.read_ms else { return .Incomplete }
-        let since: Option<i64> = if source.gaps != "[]" { .Some(source.complete_ms ?? read) } else {
-            if moved_on(source, root) { .Some(read) } else { .None }
+        let .Some(root) = source.root else {
+            usable = true
+            continue
         }
-        if since is .Some(ms) && ms < (oldest ?? std.i64.MAX) { oldest = .Some(ms) }
+        let .Some(read) = source.read_ms else {
+            stale = true
+            timed = false
+            continue
+        }
+        usable = true
+        if source.gaps == "[]" && !moved_on(source, root) { continue }
+        stale = true
+        let since: Option<i64> = if source.gaps == "[]" { .Some(read) } else { source.complete_ms }
+        if since is .Some(ms) { if ms < oldest { oldest = ms } } else { timed = false }
     }
-    if oldest is .Some(ms) { .Stale(ms) } else { .Current }
+    if !usable { return .Incomplete }
+    if !stale { return .Current }
+    .Stale(if timed { .Some(oldest) } else { .None })
 }
 
 /// Whether another run could change the index. A source that recall failed to read stays that way
 /// until its files change.
-pub fn worth_running(mut s: store.Store, places: [Wanted]) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+pub fn worth_running(mut s: store.Store, places: [Wanted]) -> bool needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
     let sources = s.sources()?
-    if sources.is_empty() || !covers(sources, places)? { return true }
+    if sources.is_empty() { return !present(places).is_empty() }
+    if !covers(sources, places) { return true }
     for source in sources {
         let .Some(root) = source.root else { continue }
         if moved_on(source, root) { return true }
@@ -168,13 +190,24 @@ pub fn worth_running(mut s: store.Store, places: [Wanted]) -> bool needs { sqlit
 /// Whether the files below `root` differ from what the last run saw.
 priv fn moved_on(source: store.Source, root: str) -> bool needs { std.sys.Fs } {
     let .Some(provider) = adapters.Provider.from_name(source.provider) else { return true }
-    look(provider, root) != source.fingerprint
+    look(provider, root, source.fingerprint.starts_with(RECOVERING)) != source.fingerprint
 }
 
 /// The fingerprint of the files below `root`. Files that cannot be reached have one too, so that a
 /// second failure is no change and restored access is.
-priv fn look(provider: adapters.Provider, root: str) -> str needs { std.sys.Fs } {
-    provider.fingerprint(root) catch { std.sys.IoError { .. } => "unreachable" }
+priv fn look(provider: adapters.Provider, root: str, recover: bool) -> str needs { std.sys.Fs } {
+    let seen = provider.fingerprint(root, recover) catch { std.sys.IoError { .. } => "unreachable" }
+    if recover { "$RECOVERING$seen" } else { seen }
+}
+
+/// Starts the fingerprint of a source that was scanned with recovery.
+priv const RECOVERING: str = "recover "
+
+/// Whether an earlier run asked for recovery. Every later run goes on with it, because otherwise the
+/// recovered threads would silently fall behind.
+priv fn recovering(mut s: store.Store, provider: adapters.Provider) -> bool needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    for known in s.sources()? { if known.provider == provider.name() && known.fingerprint.starts_with(RECOVERING) { return true } }
+    false
 }
 
 priv const UNCOVERED: [(str, str); 3] = [
@@ -184,11 +217,11 @@ priv const UNCOVERED: [(str, str); 3] = [
 ]
 
 /// Agents that keep history on this machine in a form that recall cannot read yet.
-pub fn uncovered(home: str) -> Vec<contract.Uncovered> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn uncovered(home: str) -> Vec<contract.Uncovered> needs { std.sys.Fs } {
     let out: Vec<contract.Uncovered> = []
     for (provider, path) in UNCOVERED {
         let full = "$home/$path"
-        if std.sys.Fs.exists(full)? { out.push(contract.Uncovered { provider: provider.clone(), path: full }) }
+        if there(full) { out.push(contract.Uncovered { provider: provider.clone(), path: full }) }
     }
     out
 }

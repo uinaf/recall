@@ -6,6 +6,9 @@ pub const EXCERPT_CHARS: u64 = 480
 /// The most references a search returns.
 pub const MAX_RESULTS: u64 = 5
 
+/// The `snapshot` of an index with a source that was never read without gaps.
+pub const UNKNOWN: str = "unknown"
+
 /// A citation. `session` is the provider's own ID and `index` the message's position in it.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
@@ -17,7 +20,8 @@ pub struct Reference {
     pub date: Option<str>
 }
 
-/// `snapshot` is present only when results may miss something. It is the time the index can vouch for.
+/// `snapshot` is present only when results may miss something. It is the time the index can vouch for,
+/// or [[UNKNOWN]].
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct SearchReply {
@@ -35,18 +39,55 @@ pub struct ReadReply {
     @std.Json(omit_empty) pub excerpt: Option<str> = .None
     @std.Json(omit_empty) pub truncated: Option<bool> = .None
     @std.Json(omit_empty) pub withheld: Option<bool> = .None
+    /// Present when the source had already shortened or redacted this message.
+    @std.Json(omit_empty) pub partial: Option<bool> = .None
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
 }
 
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")
-pub enum Code { Internal, InvalidInput, Unavailable, NoReply, IncompleteIndex, InvalidArchive, Conflict }
+pub enum Code { Internal, InvalidInput, Unavailable, NoReply, IncompleteIndex, InvalidArchive, Conflict, Busy, Damaged }
 
+/// What is wrong with the input of a command.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Fault {
+    /// No command, or one that does not exist.
+    UnknownCommand,
+    /// An argument is missing, unknown or in the wrong place.
+    BadArguments,
+    /// The workspace is not an absolute path to a folder below `/`, or it has a `.` or `..` part.
+    BadWorkspace,
+    /// `RECALL_HOME` is not an absolute path.
+    BadHome,
+    NoKeywords,
+    TooManyKeywords,
+    InputTooLong,
+    /// Standard input is not UTF-8.
+    NotText,
+    /// A file or folder does not exist, or its path cannot be followed.
+    NotFound,
+    /// The destination of a restore already holds history.
+    InUse,
+}
+
+/// Whether the command itself is wrong, so that the usage helps.
+pub fn Fault.in_command(fault: Fault) -> bool {
+    match fault {
+        .UnknownCommand | .BadArguments => true,
+        .BadWorkspace | .BadHome | .NoKeywords | .TooManyKeywords | .InputTooLong | .NotText | .NotFound | .InUse => false,
+    }
+}
+
+/// `reason` is present for [[Code.InvalidInput]]. `move_away` is the folder of a damaged index. It has
+/// to go somewhere else before `next` or a restore can work.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Problem {
     pub code: Code
+    @std.Json(omit_empty) pub reason: Option<Fault> = .None
     @std.Json(omit_empty) pub next: Option<str> = .None
+    @std.Json(omit_empty) pub move_away: Option<str> = .None
 }
 
 @derive(std.Eq, std.Show, std.Json)
@@ -58,11 +99,13 @@ pub struct ErrorReply { pub v: u32 = VERSION, pub error: Problem }
 pub enum IndexState {
     /// No index exists yet.
     Missing,
-    /// The file at the index path belongs to something else, a newer recall, or is damaged.
+    /// The file at the index path belongs to something else or a newer recall, or cannot be opened.
     Unusable,
-    /// A source has never been read.
+    /// The index is broken. Move its folder away, then index again or restore an archive.
+    Damaged,
+    /// No source has been read.
     Incomplete,
-    /// A source changed, or part of it could not be read.
+    /// A source changed, or some of the history could not be read.
     Stale,
     Current,
 }
@@ -102,12 +145,15 @@ pub struct DoctorReply {
     pub uncovered: Vec<Uncovered>
     /// Absent when running it again cannot help.
     @std.Json(omit_empty) pub next: Option<str> = .None
+    /// The folder of a damaged index, as in [[Problem]].
+    @std.Json(omit_empty) pub move_away: Option<str> = .None
 }
 
-/// What export, verify and restore report about an archive.
+/// What export, verify and restore report about an archive. `gaps` counts what the index could not
+/// bring up to date before an export.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
-pub struct ArchiveReply { pub v: u32 = VERSION, pub path: str, pub sha256: str, pub counts: Counts }
+pub struct ArchiveReply { pub v: u32 = VERSION, pub path: str, pub sha256: str, pub counts: Counts, @std.Json(omit_empty) pub gaps: Option<u64> = .None }
 
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")
@@ -140,5 +186,7 @@ pub fn Code.exit(code: Code) -> u8 {
         .IncompleteIndex => 4,
         .InvalidArchive => 5,
         .Conflict => 6,
+        .Busy => 7,
+        .Damaged => 8,
     }
 }

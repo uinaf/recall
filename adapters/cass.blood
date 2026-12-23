@@ -48,7 +48,7 @@ pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Nativ
             "agents" => agents.insert(row.int("id")?, row.text("slug")?),
             "workspaces" => folders.insert(row.int("id")?, row.text("path")?),
             "conversations" => {
-                let provider = agents.lookup(row.int("agent_id")?) ?? "unknown"
+                let provider = agents.get_cloned(row.int("agent_id")?) ?? "unknown"
                 let extra = if row.text("metadata_json")?.is_empty() { row.text("metadata_bin")? } else { row.text("metadata_json")? }
                 let (native_id, parent) = cass_session(provider, row.text("external_id")?)
                 if native_id.is_empty() { native_id = "cass-${row.int("id")?}" }
@@ -60,6 +60,7 @@ pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Nativ
             }
             "messages" => {
                 let extra = if row.text("extra_json")?.is_empty() { row.at("extra_bin")? } else { row.at("extra_json")? }
+                if row.int("idx")? < 0 { fail contract.ArchiveError { line: row.line, reason: .Malformed } }
                 let _ = s.ask("INSERT INTO temp.cass VALUES (?, ?, ?, ?, ?, ?)", [
                     .Int(row.int("conversation_id")?), .Int(row.int("idx")?), .Text(row.text("role")?), row.at("created_at")?,
                     .Text(row.text("content")?), extra,
@@ -76,25 +77,24 @@ pub fn scan_cass(mut s: store.Store, path: str) -> CassCopy needs { sqlite.Nativ
     let largest: Map<str, i64> = Map.new()
     for t in talks {
         let key = "${t.provider}/${t.native_id}"
-        if largest.lookup(key) is .Some(other) && (sizes.lookup(other) ?? 0) >= (sizes.lookup(t.id) ?? 0) { continue }
+        if largest.get_cloned(key) is .Some(other) && (sizes.get_cloned(other) ?? 0) >= (sizes.get_cloned(t.id) ?? 0) { continue }
         largest.insert(key, t.id)
     }
-    let counts = contract.Counts { source: 0, session: 0, message: 0, provenance: 0 }
+    let counts = contract.Counts { source: 0, session: 0, message: 0 }
     let sources: Set<str> = Set.new()
     for t in talks {
-        if (largest.lookup("${t.provider}/${t.native_id}") ?? t.id) != t.id { continue }
+        if (largest.get_cloned("${t.provider}/${t.native_id}") ?? t.id) != t.id { continue }
         let source_id = "${t.provider}-cass-$archive"
         if sources.insert(source_id.clone()) {
-            s.put_source(source_id, t.provider.split("@")[0], source_id, .None)?
+            s.put_source(source_id, t.provider.split("@")[0], .None)?
             counts.source += 1
         }
         let messages = cass_messages(mut s, t)?
         s.replace_session(store.Session {
-            source_id, native_id: t.native_id.clone(), workspace: folders.lookup(t.workspace) ?? "", parent_native_id: t.parent.clone(), origin: t.origin,
+            source_id, native_id: t.native_id.clone(), workspace: folders.get_cloned(t.workspace) ?? "", parent_native_id: t.parent.clone(), origin: t.origin,
         }, messages)?
         counts.session += 1
         counts.message += messages.len()
-        counts.provenance += messages.len()
     }
     let _ = s.ask("DROP TABLE temp.cass", [])?
     CassCopy { counts, sha256 }
@@ -126,10 +126,13 @@ priv fn cass_messages(mut s: store.Store, talk: CassTalk) -> Vec<store.Message> 
             _ => (.System, .Synthetic, said.clone()),
         }
         let kept = if role == .Tool { "\"content\":${std.json.encode(said)}," } else { "" }
+        let start = "{\"cass\":{\"role\":${std.json.encode(name)},$kept\"extra\":"
+        let metadata = "$start$extra}}"
+        if !contract.is_metadata(metadata) { metadata = "$start${std.json.encode(extra)}}}" }
         out.push(store.Message {
             native_key: "cass-$place", ordinal: place, role, origin, body,
             time_ms: match row[2] { .Int(ms) => .Some(ms), _ => .None },
-            metadata: "{\"cass\":{\"role\":${std.json.encode(name)},$kept\"extra\":$extra}}", kind: .Recovered, partial: true,
+            metadata, kind: .Recovered, partial: true,
         })
     }
     out

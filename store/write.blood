@@ -27,18 +27,18 @@ priv fn write(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) needs { sqlit
 }
 
 /// Adds a source or moves it to a new local `root`.
-pub fn Store.put_source(mut s: Store, id: str, provider: str, r#namespace: str, root: Option<str>) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+pub fn Store.put_source(mut s: Store, id: str, provider: str, root: Option<str>) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     write(mut s.db, """
-INSERT INTO sources(id, provider, namespace, root) VALUES (?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, namespace = excluded.namespace, root = excluded.root
-""", [.Text(id.clone()), .Text(provider.clone()), .Text(r#namespace.clone()), optional(root)])?
+INSERT INTO sources(id, provider, root) VALUES (?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, root = excluded.root
+""", [.Text(id.clone()), .Text(provider.clone()), optional(root)])?
 }
 
 /// Records how far `stream` has been read. It commits with the messages of the same update.
 pub fn Store.put_checkpoint(mut s: Store, source_id: str, stream: str, cursor: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     write(mut s.db, """
-INSERT INTO checkpoints(source_id, stream, cursor, generation) VALUES (?, ?, ?, (SELECT generation FROM state))
-ON CONFLICT(source_id, stream) DO UPDATE SET cursor = excluded.cursor, generation = excluded.generation
+INSERT INTO checkpoints(source_id, stream, cursor) VALUES (?, ?, ?)
+ON CONFLICT(source_id, stream) DO UPDATE SET cursor = excluded.cursor
 """, [.Text(source_id.clone()), .Text(stream.clone()), .Text(cursor.clone())])?
 }
 
@@ -103,7 +103,7 @@ ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, parent_id = exclud
 
 priv fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let rows = s.db.query("""
-SELECT 1 FROM messages JOIN provenance ON message_id = id
+SELECT 1 FROM messages
 WHERE id = ? AND session_id = ? AND ordinal = ? AND role = ? AND origin = ? AND body = ? AND time_ms IS ?
   AND metadata = ? AND native_key = ? AND kind = ? AND partial = ?
 """, [
@@ -115,27 +115,18 @@ WHERE id = ? AND session_id = ? AND ordinal = ? AND role = ? AND origin = ? AND 
 }
 
 priv fn Store.put_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
-    s.insert_message(session_id, id, m)?
-    write(mut s.db, "DELETE FROM provenance WHERE message_id = ?", [.Text(id.clone())])?
-    s.insert_provenance(id, m.native_key, m.kind, m.partial)?
-}
-
-priv fn Store.insert_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let owner = s.db.query("SELECT 1 FROM messages WHERE id = ? AND session_id != ?", [.Text(id.clone()), .Text(session_id.clone())])?
     if !owner.is_empty() { fail .Collision }
     write(mut s.db, """
-INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET ordinal = excluded.ordinal, role = excluded.role, origin = excluded.origin,
-  body = excluded.body, time_ms = excluded.time_ms, metadata = excluded.metadata
+  body = excluded.body, time_ms = excluded.time_ms, native_key = excluded.native_key, kind = excluded.kind,
+  partial = excluded.partial, metadata = excluded.metadata
 """, [
         .Text(id.clone()), .Text(session_id.clone()), position(m.ordinal)?, wire(m.role), wire(m.origin),
-        .Text(m.body.clone()), moment(m.time_ms), .Text(m.metadata.clone()),
-    ])?
-}
-
-priv fn Store.insert_provenance(mut s: Store, message_id: str, native_key: str, kind: contract.ProvenanceKind, partial: bool) needs { sqlite.Native } fails { sqlite.Error, Problem } {
-    write(mut s.db, "INSERT INTO provenance(message_id, native_key, kind, partial) VALUES (?, ?, ?, ?)", [
-        .Text(message_id.clone()), .Text(native_key.clone()), wire(kind), .Int(if partial { 1 } else { 0 }),
+        .Text(m.body.clone()), moment(m.time_ms), .Text(m.native_key.clone()), wire(m.kind), .Int(if m.partial { 1 } else { 0 }),
+        .Text(m.metadata.clone()),
     ])?
 }
 
@@ -143,17 +134,16 @@ priv fn Store.insert_provenance(mut s: Store, message_id: str, native_key: str, 
 pub fn Store.restore(mut s: Store, record: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     match record {
         .Header { .. } | .Trailer { .. } => {}
-        .Source { id, provider, r#namespace } => s.put_source(id, provider, r#namespace, .None)?,
+        .Source { id, provider } => s.put_source(id, provider, .None)?,
         .Session { id, source_id, native_id, workspace, parent_id, origin } => write(mut s.db, """
 INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin) VALUES (?, ?, ?, ?, ?, ?)
 """, [
             .Text(id.clone()), .Text(source_id.clone()), .Text(native_id.clone()), .Text(workspace.clone()),
             optional(parent_id), wire(origin),
         ])?,
-        .Message { id, session_id, ordinal, role, origin, body, time_ms, metadata } => s.insert_message(session_id, id, Message {
-            native_key: "", ordinal, role, origin, body: body.clone(), time_ms, metadata: metadata.clone(),
-            kind: .Native, partial: false,
+        .Message { id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata } => s.put_message(session_id, id, Message {
+            native_key: native_key.clone(), ordinal, role, origin, body: body.clone(), time_ms, metadata: metadata.clone(),
+            kind, partial,
         })?,
-        .Provenance { message_id, native_key, kind, partial } => s.insert_provenance(message_id, native_key, kind, partial)?,
     }
 }

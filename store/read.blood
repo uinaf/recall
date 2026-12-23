@@ -27,16 +27,37 @@ priv fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
     std.json.decode<T>(quoted) catch { std.json.Bad { .. } => fail .Corrupt }
 }
 
-/// Passes the committed content to `visit` in archive order, without a trailer. Every record comes
-/// from the same generation, even while another process writes.
-pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } requires !s.updating {
+/// What the index holds of one session, whatever wrote it.
+@derive(std.Eq, std.Show)
+pub struct Held {
+    pub count: u64
+    /// Some of it came from the agent's own transcript.
+    pub native: bool
+    pub prompts: bool
+    /// The native key of the last message from the transcript.
+    pub last: Option<str>
+}
+
+pub fn Store.held(mut s: Store, source_id: str, native_id: str) -> Held needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let id = contract.derive_id("s", [source_id.clone(), native_id.clone()])
+    let rows = s.db.query("""
+SELECT count(*), coalesce(max(kind = 'native'), 0), coalesce(max(role = 'user'), 0),
+  (SELECT native_key FROM messages WHERE session_id = ?1 AND kind = 'native' ORDER BY ordinal DESC LIMIT 1)
+FROM messages WHERE session_id = ?1
+""", [.Text(id)])?
+    Held { count: natural(rows[0][0])?, native: int(rows[0][1])? != 0, prompts: int(rows[0][2])? != 0, last: maybe_text(rows[0][3])? }
+}
+
+/// Passes the content to `visit` in archive order, without a trailer. Every record comes from the same
+/// generation, even while another process writes. Inside an update that is the uncommitted one.
+pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } {
     s.db.exec("SAVEPOINT records")?
     defer { let _ = try s.db.exec("RELEASE records") }
     let sources: Vec<str> = []
     for row in s.db.query("SELECT id FROM sources ORDER BY id", [])? { sources.push(text(row[0])?) }
     visit(.Header { v: contract.VERSION, generation: committed(mut s.db)?.to_u64(), sources })?
-    s.db.each("SELECT id, provider, namespace FROM sources ORDER BY id", []) { move row =>
-        visit(.Source { id: text(row[0])?, provider: text(row[1])?, r#namespace: text(row[2])? })?
+    s.db.each("SELECT id, provider FROM sources ORDER BY id", []) { move row =>
+        visit(.Source { id: text(row[0])?, provider: text(row[1])? })?
     }?
     s.db.each("SELECT id, source_id, native_id, workspace, parent_id, origin FROM sessions ORDER BY id", []) { move row =>
         visit(.Session {
@@ -44,15 +65,11 @@ pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) n
             parent_id: maybe_text(row[4])?, origin: unwire(row[5])?,
         })?
     }?
-    s.db.each("SELECT id, session_id, ordinal, role, origin, body, time_ms, metadata FROM messages ORDER BY session_id, ordinal", []) { move row =>
+    s.db.each("SELECT id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata FROM messages ORDER BY session_id, ordinal", []) { move row =>
         visit(.Message {
             id: text(row[0])?, session_id: text(row[1])?, ordinal: natural(row[2])?, role: unwire(row[3])?,
-            origin: unwire(row[4])?, body: text(row[5])?, time_ms: maybe_int(row[6])?, metadata: text(row[7])?,
-        })?
-    }?
-    s.db.each("SELECT message_id, native_key, kind, partial FROM provenance ORDER BY message_id, native_key", []) { move row =>
-        visit(.Provenance {
-            message_id: text(row[0])?, native_key: text(row[1])?, kind: unwire(row[2])?, partial: int(row[3])? != 0,
+            origin: unwire(row[4])?, body: text(row[5])?, time_ms: maybe_int(row[6])?,
+            native_key: text(row[7])?, kind: unwire(row[8])?, partial: int(row[9])? != 0, metadata: text(row[10])?,
         })?
     }?
 }

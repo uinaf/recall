@@ -65,7 +65,7 @@ test "a full scan is current until a source changes" {
             let read = find(s.sources()?, "codex")?.read_ms
             put(codex, rollout(["First", "Second"]))?
             let .Some(ms) = read else { fail std.NotFound {} }
-            assert freshness(mut s, [])? == .Stale(ms)
+            assert freshness(mut s, [])? == .Stale(.Some(ms))
             let _ = run(mut s, both(opencode, codex))?
             assert freshness(mut s, [])? == .Current
             assert bodies(mut s)? == ["First", "Keep the index local?", "Review the store", "Second"]
@@ -88,6 +88,40 @@ test "follows appended and replaced rollouts" {
     }
 }
 
+test "Codex's own databases count only once recovery has read them, and then for every run" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            let text = std.sys.Fs.read_text("fixtures/sources/codex-state.sql")?
+            change("$codex/state_5.sqlite", text.replace("HOME", codex))?
+            change("$codex/thread_history_1.sqlite", std.sys.Fs.read_text("fixtures/sources/codex-history.sql")?)?
+            let plain = [Wanted { provider: .Codex, root: codex.clone() }]
+            let touch = "UPDATE thread_items SET item_json = '{\"text\":\"Newer\"}', updated_at_ordinal = updated_at_ordinal + 9 WHERE thread_id LIKE '%3' AND item_type = 'userMessage'"
+            assert run(mut s, plain)?[0].scan == adapters.Scan { changed: 1 }
+            change("$codex/thread_history_1.sqlite", "UPDATE thread_items SET created_at_ms = created_at_ms + 1")?
+            assert freshness(mut s, plain)? == .Current
+            assert run(mut s, [Wanted { provider: .Codex, root: codex.clone(), options: adapters.Options { recover: true } }])?[0].scan.changed > 0
+            assert freshness(mut s, plain)? == .Current
+            change("$codex/thread_history_1.sqlite", touch)?
+            assert freshness(mut s, plain)? is .Stale(.Some(_))
+            assert run(mut s, plain)?[0].scan.changed == 1
+            assert freshness(mut s, plain)? == .Current
+        }?
+    }
+}
+
+test "a source that always had gaps gives no time" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            put(codex, "{broken}\n")?
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s, [])? == .Stale(.None)
+            put(codex, rollout(["First"]))?
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s, [])? == .Current
+        }?
+    }
+}
+
 test "a gap keeps the content and the last complete time" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
@@ -101,20 +135,20 @@ test "a gap keeps the content and the last complete time" {
             assert after.gaps == "[{\"session\":\"$THREAD\",\"reason\":\"shrunk\"}]"
             assert find(s.sources()?, "opencode")?.complete()
             let .Some(ms) = before.complete_ms else { fail std.NotFound {} }
-            assert freshness(mut s, [])? == .Stale(ms)
+            assert freshness(mut s, [])? == .Stale(.Some(ms))
             assert bodies(mut s)?.len() == 3
         }?
     }
 }
 
-test "an unsupported source blocks completeness and leaves the other one alone" {
+test "an unsupported source leaves the other one usable" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             change(opencode, "ALTER TABLE session_part RENAME TO future_part")?
             let first = run(mut s, both(opencode, codex))?
             assert first[0].scan.gaps == [adapters.Gap { session: "", reason: .Unsupported }]
             assert first[1].scan == adapters.Scan { changed: 1 }
-            assert freshness(mut s, [])? == .Incomplete
+            assert freshness(mut s, [])? == .Stale(.None)
             assert !worth_running(mut s, both(opencode, codex))?
             assert worth_running(mut s, [Wanted { provider: .ClaudeCode, root: "$codex/sessions" }])?
             assert !find(s.sources()?, "opencode")?.complete()
@@ -202,7 +236,25 @@ test "a missing source is a gap and does not stop the next one" {
             let found = run(mut s, both("$opencode-gone", codex))?
             assert found[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
             assert found[1].scan == adapters.Scan { changed: 1 }
-            assert freshness(mut s, [])? == .Incomplete
+            assert freshness(mut s, [])? == .Stale(.None)
+        }?
+    }
+}
+
+test "a folder that cannot be opened does not stop the next one" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            std.sys.Fs.make_dir_all("$codex/closed/home")?
+            let folder = std.sys.Fs.open("$codex/closed", .Read)?
+            defer std.sys.Fs.close_quiet(move folder)
+            std.sys.set_file_mode(folder, 0o000)?
+            defer { std.sys.set_file_mode(folder, 0o700) ?? () }
+            let places = both("$codex/closed/home/opencode.db", codex)
+            let found = refresh(mut s, places, false)?
+            assert found[0].scan.gaps == [adapters.Gap { session: "", reason: .Unreadable }]
+            assert found[1].scan == adapters.Scan { changed: 1 }
+            assert freshness(mut s, places)? == .Stale(.None)
+            assert !worth_running(mut s, places)?
         }?
     }
 }
@@ -211,7 +263,7 @@ test "a corrected path leaves nothing behind" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             let _ = run(mut s, both("$opencode-typo", codex))?
-            assert freshness(mut s, [])? == .Incomplete
+            assert freshness(mut s, [])? == .Stale(.None)
             let _ = run(mut s, both(opencode, codex))?
             assert freshness(mut s, [])? == .Current
             assert s.sources()?.len() == 2
@@ -223,12 +275,14 @@ test "refreshes known sources and notices new ones" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             let places = both("$opencode-later", codex)
+            assert worth_running(mut s, places)?
+            assert !worth_running(mut s, both("$opencode-later", "$codex-later"))?
             assert refresh(mut s, places, false)?.len() == 1
-            assert freshness(mut s, places)? != .Incomplete
+            assert freshness(mut s, places)? == .Current
             std.sys.Fs.rename(opencode, "$opencode-later")?
-            assert freshness(mut s, places)? == .Incomplete
+            assert freshness(mut s, places)? == .Stale(.None)
             assert refresh(mut s, places, false)?.len() == 2
-            assert freshness(mut s, places)? != .Incomplete
+            assert freshness(mut s, places)? == .Current
             std.sys.Fs.rename("$opencode-later", opencode)?
             let found = refresh(mut s, places, false)?
             assert found.len() == 2
@@ -276,12 +330,174 @@ test "restored history continues when its live source is indexed" {
     }
 }
 
+fn next(mut state: u64, bound: u64) -> u64 {
+    state = state * 48271 % 2147483647
+    state % bound
+}
+
+/// Everything in the index except IDs, which contain the random name of the source.
+fn content(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let out: Vec<str> = []
+    for row in s.ask("""
+SELECT s.native_id || ' ' || s.workspace || ' ' || s.origin || ' ' || coalesce(p.native_id, '-') || ' ' || m.ordinal || ' ' || m.role
+  || ' ' || m.origin || ' ' || m.body || ' ' || m.time_ms || ' ' || m.native_key || ' ' || m.kind || ' ' || m.metadata
+FROM messages m JOIN sessions s ON s.id = m.session_id LEFT JOIN sessions p ON p.id = s.parent_id ORDER BY s.native_id, m.ordinal
+""", [])? { if row[0] is .Text(one) { out.push(one.clone()) } }
+    out
+}
+
+/// Does what an agent can do to its history between two runs.
+fn work(mut state: u64, clock: u64, opencode: str, codex: str, mut threads: Vec<str>) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
+    let side = if next(mut state, 2) == 0 { "ses_root" } else { "ses_side" }
+    match next(mut state, 7) {
+        0 | 1 | 2 => {
+            let i = next(mut state, 2)
+            let id = if i == 0 { THREAD } else { OTHER }
+            if threads[i].is_empty() { threads[i] = rollout([]).replace(THREAD, id) }
+            let kind = if next(mut state, 2) == 0 { "UserMessage" } else { "AgentMessage" }
+            threads[i].push("{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"completed_at_ms\":$clock,\"item\":{\"type\":\"$kind\",\"id\":\"k$clock\",\"content\":[{\"text\":\"Word $clock\"}]}}}\n")
+            let open = if next(mut state, 3) == 0 { "{\"type\":\"event" } else { "" }
+            std.sys.Fs.write("$codex/sessions/rollout-$id.jsonl", std.bytes.of_str("${threads[i]}$open"))?
+        }
+        3 => change(opencode, "INSERT INTO session_message SELECT 'new_$clock', '$side', 'user', max(seq) + 1, $clock, $clock, '{\"text\":\"Word $clock\"}' FROM session_message WHERE session_id = '$side'")?,
+        4 => change(opencode, "UPDATE session_message SET data = '{\"text\":\"Edit $clock\"}', time_updated = $clock WHERE type = 'user' AND session_id = '$side'")?,
+        5 => change(opencode, "DELETE FROM session_message WHERE id IN (SELECT id FROM session_message WHERE id LIKE 'new_%' LIMIT 1)")?,
+        _ => change(opencode, "UPDATE session_v2 SET directory = '/demo/$clock', parent_id = CASE WHEN parent_id IS NULL THEN 'ses_root' END WHERE id = 'ses_side'")?,
+    }
+}
+
+test "after any work, an index that was kept up to date or restored equals a new one" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let state = seed % 2147483646 + 1
+            let threads: Vec<str> = [rollout(["First"]), ""]
+            for round in 0u64..12 {
+                for step in 0u64..1 + next(mut state, 3) { work(mut state, 1000 + round * 10 + step, opencode, codex, mut threads)? }
+                for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
+                let path = "$codex/fresh-$round.db"
+                let fresh = store.Store.create(path)?
+                defer fresh.close()
+                let _ = run(mut fresh, both(opencode, codex))?
+                assert content(mut s)? == content(mut fresh)?
+            }
+            let records: Vec<contract.Record> = []
+            s.each_record() { r => records.push(r.clone()) }?
+            let restored = store.Store.create("$codex/restored.db")?
+            defer restored.close()
+            restored.update() { mut r => for record in records { r.restore(record)? } }?
+            for step in 0u64..3 { work(mut state, 2000 + step, opencode, codex, mut threads)? }
+            for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
+            for o in run(mut restored, both(opencode, codex))? { assert o.scan.gaps == [] }
+            assert content(mut restored)? == content(mut s)?
+        }?
+    }
+}
+
+/// One Codex thread. Codex has written `written` prompts, its rollout holds the first `disk` of them,
+/// and the index must hold the first `held`, or a version of the copy in Codex's own databases while
+/// it never read a rollout.
+struct Thread { id: str, written: u64, disk: Option<u64>, held: u64, copy: u64, recovered: Option<u64> }
+
+fn Thread.save(t: Thread, codex: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$codex/sessions/rollout-${t.id}.jsonl"
+    let .Some(n) = t.disk else {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        return
+    }
+    let asked: Vec<str> = []
+    for i in 0..n { asked.push("${t.id} $i") }
+    std.sys.Fs.write(path, std.bytes.of_str(rollout(asked).replace("\"id\":\"$THREAD\"", "\"id\":\"${t.id}\"")))?
+}
+
+/// What a finished run must do to the thread. Returns whether it is a gap.
+fn Thread.read(mut t: Thread, recover: bool) -> bool {
+    if t.disk is .Some(n) {
+        if n < t.held { return true }
+        t.held = n
+        t.recovered = .None
+    } else if recover && t.held == 0 { t.recovered = .Some(t.copy) }
+    false
+}
+
+test "no order of growth, loss, moves, interruptions, recovery and restores loses history" (seed: u64) {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut _unused, _opencode, start =>
+            change("$start/state_5.sqlite", "${std.sys.Fs.read_text("fixtures/sources/codex-state.sql")?} DELETE FROM threads; DELETE FROM thread_spawn_edges;")?
+            change("$start/thread_history_1.sqlite", "${std.sys.Fs.read_text("fixtures/sources/codex-history.sql")?} DELETE FROM thread_items;")?
+            let threads: Vec<Thread> = []
+            for id in [THREAD, OTHER] {
+                change("$start/state_5.sqlite", "INSERT INTO threads VALUES ('$id', 'sessions/rollout-$id.jsonl', '/demo', 'cli', 'user')")?
+                change("$start/thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('$id', 't1', 'i0', 1, 1, '{\"type\":\"userMessage\",\"id\":\"i0\",\"content\":[{\"type\":\"text\",\"text\":\"$id copy 0\"}]}', 'userMessage', 1)")?
+                threads.push(Thread { id: id.clone(), written: 1, disk: .None, held: 0, copy: 0, recovered: .None })
+            }
+            std.sys.Fs.remove("$start/sessions/rollout-$THREAD.jsonl")?
+            let state = seed % 2147483646 + 1
+            let codex = start.clone()
+            let recover = false
+            let s = store.Store.create("$start-0.db")?
+            defer s.close()
+            let halted: u64 = 0
+            for step in 1u64..30 {
+                let i = next(mut state, 2)
+                match next(mut state, 6) {
+                    0 | 1 => { threads[i].written += 1; threads[i].disk = .Some(threads[i].written) }
+                    2 => threads[i].disk = .None,
+                    3 => threads[i].disk = .Some(1 + next(mut state, threads[i].written)),
+                    4 => threads[i].disk = .Some(threads[i].written),
+                    _ => {
+                        threads[i].copy = step
+                        change("$codex/thread_history_1.sqlite", "UPDATE thread_items SET updated_at_ordinal = $step, item_json = '{\"type\":\"userMessage\",\"id\":\"i0\",\"content\":[{\"type\":\"text\",\"text\":\"${threads[i].id} copy $step\"}]}' WHERE thread_id = '${threads[i].id}'")?
+                    }
+                }
+                let ask = next(mut state, 10) == 0
+                threads[i].save(codex)?
+                let known = false
+                for t in threads { if t.held > 0 && t.disk is .Some(_) { known = true } }
+                if known && next(mut state, 4) == 0 {
+                    std.sys.Fs.rename(codex, "$start-$step")?
+                    codex = "$start-$step"
+                }
+                if known && next(mut state, 4) == 0 {
+                    let records: Vec<contract.Record> = []
+                    s.each_record() { r => records.push(r.clone()) }?
+                    let restored = store.Store.create("$start-$step.db")?
+                    defer restored.close()
+                    restored.update() { mut r => for record in records { r.restore(record)? } }?
+                    std.mem.swap(mut s, mut restored)
+                    recover = false
+                }
+                if next(mut state, 3) == 0 {
+                    let sources = s.sources()?
+                    if !sources.is_empty() {
+                        s.update() { mut s =>
+                            let _ = adapters.Provider.Codex.scan(mut s, sources[0].id, codex, adapters.Options { recover: true })?
+                            fail Halt {}
+                        } catch { Halt { .. } => { halted += 1 }, _ => ? }
+                    }
+                }
+                let found = run(mut s, [Wanted { provider: .Codex, root: codex.clone(), options: adapters.Options { recover: ask } }])?
+                recover = recover || ask
+                let gaps: u64 = 0
+                let want: Vec<str> = []
+                for j in 0..threads.len() {
+                    if threads[j].read(recover) { gaps += 1 }
+                    for n in 0..threads[j].held { want.push("${threads[j].id} $n") }
+                    if threads[j].recovered is .Some(copy) { want.push("${threads[j].id} copy $copy") }
+                }
+                want.sort()
+                assert bodies(mut s)? == want
+                assert found[0].scan.gaps.len() == gaps
+            }
+        }?
+    }
+}
+
 test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>
-            assert uncovered(codex)? == []
+            assert uncovered(codex) == []
             std.sys.Fs.make_dir_all("$codex/.cursor/projects")?
-            assert uncovered(codex)? == [contract.Uncovered { provider: "cursor", path: "$codex/.cursor/projects" }]
+            assert uncovered(codex) == [contract.Uncovered { provider: "cursor", path: "$codex/.cursor/projects" }]
         }?
     }
 }

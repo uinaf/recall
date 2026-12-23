@@ -35,7 +35,7 @@ INSERT INTO conversation_summaries VALUES ('$TALK', '["file:///demo/a%20b"]', ''
 
 fn scan_brain(mut s: store.Store, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     s.update() { mut s =>
-        s.put_source("local-1", "antigravity", "laptop", .Some(home.clone()))?
+        s.put_source("local-1", "antigravity", .Some(home.clone()))?
         Provider.Antigravity.scan(mut s, "local-1", home, Options {})?
     }?
 }
@@ -71,16 +71,33 @@ test "notices a folder or a typed prompt that Antigravity records later" {
         with_antigravity() { mut s, home =>
             log(home, SCRIPT, prompted(0, "Review this"))?
             assert scan_brain(mut s, home)? == Scan { changed: 1 }
-            let before = Provider.Antigravity.fingerprint(home)?
+            let before = Provider.Antigravity.fingerprint(home, true)?
             change("$home/conversation_summaries.db", "UPDATE conversation_summaries SET workspace_uris = '[\"file:///demo\"]'")?
             assert scan_brain(mut s, home)? == Scan { changed: 1 }
             assert s.ask("SELECT workspace FROM sessions", [])? == [[.Text("/demo")]]
-            let between = Provider.Antigravity.fingerprint(home)?
+            let between = Provider.Antigravity.fingerprint(home, true)?
             assert between != before
             put("$home/history.jsonl", "{\"display\":\"x\",\"conversationId\":\"$SCRIPT\"}\n")?
-            assert Provider.Antigravity.fingerprint(home)? != between
+            assert Provider.Antigravity.fingerprint(home, true)? != between
             assert scan_brain(mut s, home)? == Scan { changed: 1 }
             assert lines_of(mut s)? == ["$SCRIPT/user/original/Review this"]
+        }?
+    }
+}
+
+test "refuses an Antigravity conversation behind a link, and misses its folder" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_antigravity() { mut s, home =>
+            let root = std.sys.Fs.resolve(home)?
+            log(home, TALK, prompted(0, "One"))?
+            std.sys.Fs.rename("$home/brain/$TALK", "$home/elsewhere")?
+            std.sys.Fs.symlink("$root/elsewhere", "$home/brain/$TALK")?
+            assert scan_brain(mut s, home)? == Scan { gaps: [Gap { session: TALK, reason: .Foreign }] }
+            std.sys.Fs.remove("$home/brain/$TALK")?
+            std.sys.Fs.rename("$home/elsewhere", "$home/brain/$TALK")?
+            assert scan_brain(mut s, home)? == Scan { changed: 1 }
+            std.sys.Fs.rename("$home/brain", "$home/away")?
+            assert scan_brain(mut s, home)? == Scan { gaps: [Gap { session: "", reason: .Unreadable }] }
         }?
     }
 }
