@@ -48,6 +48,17 @@ ON CONFLICT(source_id) DO UPDATE SET read_ms = coalesce(excluded.read_ms, read_m
 """, [.Text(source_id.clone()), moment(read_ms), moment(complete), .Text(fingerprint.clone()), .Text(gaps.clone())])?
 }
 
+/// Forgets a source that was never read. One that was read holds history, so it stays.
+pub fn Store.drop_unread(mut s: Store, source_id: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    let id: sqlite.Value = .Text(source_id.clone())
+    if s.db.query("""
+SELECT 1 FROM sources WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE source_id = ?1)
+  AND NOT EXISTS (SELECT 1 FROM scans WHERE source_id = ?1 AND read_ms IS NOT NULL)
+""", [id.clone()])?.is_empty() { return }
+    write(mut s.db, "DELETE FROM scans WHERE source_id = ?", [id.clone()])?
+    write(mut s.db, "DELETE FROM sources WHERE id = ?", [id])?
+}
+
 /// The provider's own ID of every session in `source_id`.
 pub fn Store.session_ids(mut s: Store, source_id: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let out: Vec<str> = []

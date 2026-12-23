@@ -192,6 +192,35 @@ test "a missing source is a gap and does not stop the next one" {
     }
 }
 
+test "a corrected path leaves nothing behind" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let _ = run(mut s, both("$opencode-typo", codex))?
+            assert freshness(mut s)? == .Incomplete
+            let _ = run(mut s, both(opencode, codex))?
+            assert freshness(mut s)? == .Current
+            assert s.sources()?.len() == 2
+        }?
+    }
+}
+
+test "history that moved while unreadable keeps its identity" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, _codex =>
+            let first = run(mut s, [Wanted { provider: .OpenCode, root: opencode.clone() }])?[0].id
+            let moved = [Wanted { provider: .OpenCode, root: "$opencode-moved" }]
+            std.sys.Fs.rename(opencode, "$opencode-kept")?
+            std.sys.Fs.write("$opencode-moved", std.bytes.of_str("not a database, and long enough to have a header"))?
+            assert run(mut s, moved)?[0].id != first
+            assert s.sources()?.len() == 2
+            std.sys.Fs.rename("$opencode-kept", "$opencode-moved")?
+            assert run(mut s, moved)?[0].id == first
+            assert s.sources()?.len() == 1
+            assert freshness(mut s)? == .Current
+        }?
+    }
+}
+
 test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>

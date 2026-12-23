@@ -5,7 +5,7 @@ namespace index
 @std.Json(rename_all: "lowercase")
 pub enum Provider { OpenCode, Codex }
 
-/// History to index. `root` is the OpenCode database or the Codex home.
+/// History to index. `root` is the absolute path of the OpenCode database or the Codex home.
 @derive(std.Eq, std.Show)
 pub struct Wanted {
     pub provider: Provider
@@ -33,6 +33,7 @@ fn Provider.name(p: Provider) -> str {
 
 /// Indexes each source in its own update, so one bad source cannot hold back the others.
 pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
+    forget(mut s, wanted)?
     let out: Vec<Outcome> = []
     for w in wanted {
         let root = std.sys.Fs.resolve(w.root) catch { std.sys.IoError { .. } => w.root.clone() }
@@ -71,14 +72,33 @@ pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.
 
 fn blank(provider: Provider) -> Outcome { Outcome { id: "", provider, scan: adapters.Scan {} } }
 
+/// Drops sources that were never read, are gone and are no longer wanted, such as a mistyped path.
+fn forget(mut s: store.Store, wanted: [Wanted]) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+    let gone: Vec<str> = []
+    for known in s.sources()? {
+        let .Some(root) = known.root else { continue }
+        if known.read_ms is .Some(_) || std.sys.Fs.exists(root)? { continue }
+        let still = false
+        for w in wanted { if w.root == root { still = true } }
+        if !still { gone.push(known.id.clone()) }
+    }
+    if gone.is_empty() { return }
+    s.update() { mut s => for id in gone { s.drop_unread(id)? } }?
+}
+
 /// The source that already owns `root`. A source whose own root is gone continues at `root` when
 /// `root` holds one of its sessions, because then the history moved.
 fn bind(mut s: store.Store, provider: Provider, root: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
     let orphans: Vec<str> = []
+    let unread: Option<str> = .None
     for known in s.sources()? {
         if known.provider != provider.name() { continue }
         let .Some(old) = known.root else { continue }
-        if old == root { return known.id.clone() }
+        if old == root {
+            if known.read_ms is .Some(_) { return known.id.clone() }
+            unread = .Some(known.id.clone())
+            continue
+        }
         if !std.sys.Fs.exists(old)? { orphans.push(known.id.clone()) }
     }
     if !orphans.is_empty() {
@@ -87,9 +107,14 @@ fn bind(mut s: store.Store, provider: Provider, root: str) -> str needs { sqlite
             .Codex => adapters.codex_sessions(root),
         }
         for id in orphans {
-            for session in s.session_ids(id)? { if here.contains(session) { return id.clone() } }
+            for session in s.session_ids(id)? {
+                if !here.contains(session) { continue }
+                if unread is .Some(empty) { s.drop_unread(empty)? }
+                return id.clone()
+            }
         }
     }
+    if unread is .Some(id) { return id.clone() }
     let id = "${provider.name()}-"
     std.enc.push_hex_in(mut id, std.sys.Random.bytes(8)?, 8, .Lower)
     id
