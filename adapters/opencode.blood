@@ -64,7 +64,7 @@ fn opencode_message(row: [sqlite.Value], session: contract.SessionOrigin) -> sto
     let (role, origin, body) = match kind {
         "user" => (contract.Role.User, prompt_origin(json, session)?, json.str_or("text", "")?),
         "assistant" => (contract.Role.Assistant, contract.MessageOrigin.Original, spoken(json, parts)?),
-        "synthetic" => (contract.Role.User, contract.MessageOrigin.Synthetic, json.str_or("text", "")?),
+        "synthetic" => (contract.Role.System, contract.MessageOrigin.Synthetic, json.str_or("text", "")?),
         "system" => (contract.Role.System, contract.MessageOrigin.Synthetic, json.str_or("text", "")?),
         "compaction" => (contract.Role.System, contract.MessageOrigin.Synthetic, json.str_or("summary", "")?),
         _ => (contract.Role.System, contract.MessageOrigin.Unknown, json.str_or("text", "")?),

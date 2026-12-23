@@ -17,7 +17,7 @@ pub struct Reference {
     pub date: Option<str>
 }
 
-/// `snapshot` is when the index was last complete, present only if a source has changed since.
+/// `snapshot` is present only when results may miss something. It is the time the index can vouch for.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct SearchReply {
@@ -52,6 +52,56 @@ pub struct Problem {
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct ErrorReply { pub v: u32 = VERSION, pub error: Problem }
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum IndexState {
+    /// No index exists yet.
+    Missing,
+    /// The file at the index path belongs to something else, a newer recall, or is damaged.
+    Unusable,
+    /// A source has never been read.
+    Incomplete,
+    /// A source changed, or part of it could not be read.
+    Stale,
+    Current,
+}
+
+/// Something the last scan could not bring up to date. `session` is empty for a whole source.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SourceGap { pub session: str, pub reason: str }
+
+/// The most gaps that a doctor reply lists for one source.
+pub const MAX_GAPS: u64 = 10
+
+/// `root` is absent for history restored from an archive.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SourceStatus {
+    pub id: str
+    pub provider: str
+    @std.Json(omit_empty) pub root: Option<str>
+    pub complete: bool
+    @std.Json(omit_empty) pub read: Option<str>
+    pub gap_count: u64
+    pub gaps: Vec<SourceGap>
+}
+
+/// An agent on this machine whose history recall cannot read yet.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Uncovered { pub provider: str, pub path: str }
+
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DoctorReply {
+    pub v: u32 = VERSION
+    pub index: IndexState
+    pub sources: Vec<SourceStatus>
+    pub uncovered: Vec<Uncovered>
+    @std.Json(omit_empty) pub next: Option<str> = .None
+}
 
 /// The process exit status for `code`. Success, an empty search and a withheld excerpt exit 0.
 pub fn Code.exit(code: Code) -> u8 {

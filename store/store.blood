@@ -85,6 +85,11 @@ pub fn Store.close(move s: Store) needs { sqlite.Native } {
     db.close()
 }
 
+/// Runs one lookup. Only the `temp` schema can be changed through a store from [[Store.open]].
+pub fn Store.ask(mut s: Store, sql: str, params: [sqlite.Value]) -> Vec<Vec<sqlite.Value>> needs { sqlite.Native } fails { sqlite.Error } {
+    s.db.query(sql, params)?
+}
+
 /// The number of committed updates.
 pub fn Store.generation(mut s: Store) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } { committed(mut s.db)? }
 

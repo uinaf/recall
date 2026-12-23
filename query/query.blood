@@ -1,0 +1,155 @@
+/// Finds prompts inside one workspace and reads one turn of a session.
+namespace query
+
+/// The prompts that a lookup may see. `workspaces` are spellings of one folder.
+@derive(std.Eq, std.Show)
+pub struct Scope {
+    pub workspaces: (str, str)
+    /// Also show prompts that no person typed: delegated, automated or of unknown origin.
+    pub all: bool = false
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Miss {
+    /// Fewer than 1 or more than 12 distinct keywords.
+    BadKeywords,
+    /// No such prompt in this scope. A prompt in another scope looks the same.
+    Unavailable,
+    /// The turn ended without a reply.
+    NoReply,
+}
+
+@derive(std.Eq, std.Show)
+pub enum Excerpt { Shown { text: str, truncated: bool }, Withheld }
+
+const VISIBLE: str = """
+FROM sessions s JOIN messages m ON m.session_id = s.id JOIN sources x ON x.id = s.source_id
+WHERE s.workspace IN (?, ?) AND m.role = 'user' AND (? OR (m.origin = 'original' AND s.origin = 'root'))
+"""
+
+fn Scope.params(s: Scope) -> Vec<sqlite.Value> {
+    [.Text(s.workspaces.0.clone()), .Text(s.workspaces.1.clone()), .Int(if s.all { 1 } else { 0 })]
+}
+
+/// The best matches, best first. Ranking sees only the prompts in `scope`, so other workspaces
+/// cannot influence it.
+pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    let expression = match_expression(keywords)?
+    let _ = s.ask("CREATE VIRTUAL TABLE temp.prompts USING fts5(body, tokenize = 'porter unicode61')", [])?
+    defer { let _ = try { let _ = s.ask("DROP TABLE temp.prompts", [])? } }
+    let _ = s.ask("INSERT INTO temp.prompts(rowid, body) SELECT m.key, m.body $VISIBLE", scope.params())?
+    let out: Vec<contract.Reference> = []
+    for row in s.ask("""
+SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms
+FROM temp.prompts p JOIN messages m ON m.key = p.rowid JOIN sessions s ON s.id = m.session_id
+JOIN sources x ON x.id = s.source_id
+WHERE prompts MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
+""", [.Text(expression), .Int(contract.MAX_RESULTS.to_i64())])? {
+        out.push(contract.Reference {
+            id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
+            index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
+            date: match row[4] { .Int(ms) => .Some(date(ms)), _ => .None },
+        })
+    }
+    out
+}
+
+/// The prompt `id`, or with `reply` the last thing the assistant said before the next prompt.
+pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    let params = scope.params()
+    params.push(.Text(id.clone()))
+    let found = s.ask("SELECT m.body, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?
+    if found.is_empty() { fail .Unavailable }
+    if !reply { return excerpt(found[0][0])? }
+    let said = s.ask("""
+SELECT body FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
+  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND role = 'user' AND ordinal > ?2), 9223372036854775807)
+ORDER BY ordinal DESC LIMIT 1
+""", [found[0][1].clone(), found[0][2].clone()])?
+    if said.is_empty() { fail .NoReply }
+    excerpt(said[0][0])?
+}
+
+/// RFC 3339 in UTC, to the second.
+pub fn date(ms: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns: std.i64.saturating_mul(std.i64.div_floor(ms, 1000), 1000000000) })
+}
+
+/// One keyword must match. With more, any two of them must match together.
+fn match_expression(keywords: str) -> str fails { Miss } {
+    let terms: Vec<str> = []
+    let term = ""
+    for c in std.text.lower(keywords).chars() {
+        if std.text.is_alphanumeric(c) { term.push_char(c); continue }
+        if !term.is_empty() && !terms.contains(term) { terms.push(term.clone()) }
+        term = ""
+    }
+    if !term.is_empty() && !terms.contains(term) { terms.push(term.clone()) }
+    if terms.is_empty() || terms.len() > 12 { fail .BadKeywords }
+    if terms.len() == 1 { return "\"${terms[0]}\"" }
+    let out = ""
+    for i in 0..terms.len() {
+        for j in i + 1..terms.len() {
+            if !out.is_empty() { out.push(" OR ") }
+            out.push("(\"${terms[i]}\" AND \"${terms[j]}\")")
+        }
+    }
+    out
+}
+
+fn text(v: sqlite.Value) -> str fails { store.Problem } {
+    match v { .Text(s) => s.clone(), _ => fail .Corrupt }
+}
+
+fn excerpt(body: sqlite.Value) -> Excerpt fails { store.Problem } {
+    let text = text(body)?
+    if sensitive(text) { return .Withheld }
+    let out = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count == contract.EXCERPT_CHARS { return .Shown { text: out, truncated: true } }
+        out.push_char(c)
+        count += 1
+    }
+    .Shown { text: out, truncated: false }
+}
+
+const SECRET_WORDS: [str; 18] = [
+    "password", "credential", "apikey", "api_key", "api-key", "api key", "bearer", "secret", "token",
+    "private key", "authorization", "cookie", "passphrase", "akia", "ghp_", "gho_", "ghu_", "ghs_",
+]
+
+/// Whether `text` may hold a secret. It errs on the side of withholding.
+fn sensitive(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    for word in SECRET_WORDS { if low.contains(word) { return true } }
+    if low.contains("ghr_") { return true }
+    let bytes = std.bytes.of_str(low)
+    let run: u64 = 0
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        let word = c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 || c == 45
+        run = if word { run + 1 } else { 0 }
+        if run == 32 { return true }
+        let fresh = i == 0 || !is_word(bytes[i - 1])
+        if fresh && starts(bytes, i, "sk-") { return true }
+        if starts(bytes, i, "pwd") {
+            let j = i + 3
+            while j < bytes.len() && (bytes[j] == 32 || bytes[j] >= 9 && bytes[j] <= 13) { j += 1 }
+            if j < bytes.len() && (bytes[j] == 58 || bytes[j] == 61) { return true }
+        }
+        if starts(bytes, i, "://") {
+            let j = i + 3
+            while j < bytes.len() && bytes[j] > 32 && bytes[j] != 47 && bytes[j] != 64 { j += 1 }
+            if j > i + 3 && j < bytes.len() && bytes[j] == 64 { return true }
+        }
+    }
+    false
+}
+
+fn is_word(c: u8) -> bool { c >= 97 && c <= 122 || c >= 48 && c <= 57 }
+
+fn starts(bytes: [u8], at: u64, what: str) -> bool {
+    let want = std.bytes.of_str(what)
+    at + want.len() <= bytes.len() && bytes[at..at + want.len()] == want
+}

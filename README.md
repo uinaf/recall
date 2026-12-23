@@ -4,13 +4,14 @@
 
 An agent-first CLI for finding and citing local coding conversations.
 
-**Early development.** The binary only reports its version so far. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks search, reading and archives.
+**Early development.** Recall reads OpenCode and Codex history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks archives, the bundled skill and more agents.
 
-## Proposed workflow
+## Use
 
-Search one workspace for an original request. Read the prompt and its reply separately, so an agent can distinguish what someone asked for from what happened next.
+Build the index, then search one workspace for an original request. Read the prompt and its reply separately, so an agent can distinguish what someone asked for from what happened next.
 
 ```sh
+recall index
 printf '%s\n' 'index local' | recall search --workspace "$PWD"
 recall read m7 --workspace "$PWD"
 recall read m7 --workspace "$PWD" --reply
@@ -18,7 +19,12 @@ recall read m7 --workspace "$PWD" --reply
 
 `m7` stands in for an ID returned by search. An assistant reply can describe an intended change. Check the implementation before reporting that it shipped.
 
-The first adapters will target OpenCode and Codex. The plan includes a bundled skill and verified archives for offline recovery.
+- Only `recall index` writes. Run it again to pick up new conversations.
+- A reply with a `snapshot` time may miss anything newer than that time.
+- `recall doctor` shows what the index covers and which agents it cannot read.
+- Replies are JSON on standard output. `recall --help` lists every option.
+
+The index holds private text. It lives in `~/.local/share/recall`, or in `RECALL_HOME`.
 
 ## Build
 
