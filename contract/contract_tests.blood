@@ -141,6 +141,30 @@ test "refuses broken order, identity and references" {
     }
 }
 
+test "refuses to write metadata that would span lines" {
+    provide { std.sys.Host } {
+        for (metadata, accepted) in [("{\"a\": 1}", true), ("{\n\"a\":1}", false), ("{\r\"a\":1}", false), ("{\"a\":\"\\n\"}", true)] {
+            let c = Checker.new()
+            for line in archive()?.slice(0, 5) { let _ = c.read(line)? }
+            let record = Record.Message {
+                id: "m1", session_id: "s267dc97d12a534f2", ordinal: 0, role: .User, origin: .Original,
+                body: "one\ntwo", time_ms: .None, metadata: metadata.clone(),
+            }
+            let written = try c.write(record)
+            match written {
+                .Ok(line) => {
+                    assert accepted
+                    assert line.lines().len() == 1
+                }
+                .Err(e) => {
+                    assert !accepted
+                    assert e == ArchiveError { line: 6, reason: .Malformed }
+                }
+            }
+        }
+    }
+}
+
 test "derives the shared IDs and keeps part boundaries" {
     assert derive_id("m", ["local-1", "s2", "m7"]) == "ma5612005b1fe4107"
     assert derive_id("s", ["local-1", "s2"]) == "s267dc97d12a534f2"

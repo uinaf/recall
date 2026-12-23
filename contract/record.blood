@@ -54,7 +54,9 @@ pub enum Record {
 }
 
 /// The record in `line`, or `None` unless `line` is exactly what [[Record.encode]] writes.
+/// Metadata is copied through unchanged, so it must be a JSON object without raw line breaks.
 pub fn Record.decode(line: str) -> Option<Record> {
+    if line.contains("\n") || line.contains("\r") { return .None }
     let record = std.json.decode<Record>(line) catch { std.json.Bad { .. } => return .None }
     if record.encode() != line { return .None }
     if record is .Message { metadata, .. } && !metadata.starts_with("{") { return .None }
