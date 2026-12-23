@@ -280,7 +280,9 @@ priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, st
 priv fn private_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.exists(dir)? { return }
     if std.path.parent_view(dir) is .Some(above) { std.sys.Fs.make_dir_all(above)? }
-    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        e => { if !std.sys.Fs.exists(dir)? { fail e } }
+    }
 }
 
 priv fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }
