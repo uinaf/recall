@@ -140,3 +140,34 @@ test "a read shows one part of the turn" {
         }
     }
 }
+
+test "a search leaves out the session that each harness names" {
+    let harnesses: [(str, str); 4] = [
+        ("OPENCODE_SESSION_ID", "opencode"), ("CLAUDE_CODE_SESSION_ID", "claude_code"),
+        ("CODEX_THREAD_ID", "codex"), ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
+    ]
+    provide { std.sys.Host, sqlite.Native } {
+        in_folder() { home =>
+            assert failure_of(home, "restore fixtures/common/archive-v1.jsonl --to $home/index".split(" ")) == .None
+            for (_, provider) in harnesses {
+                let db = sqlite.Db.open("$home/index/index.db", .ReadWrite)?
+                let done = try db.query("UPDATE sources SET provider = ?", [.Text(provider.clone())])
+                db.close()
+                assert done is .Ok(_)
+                for (variable, owner) in harnesses {
+                    for id in ["s2", "", "unknown"] {
+                        provide { std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture } {
+                            std.sys.Env.Test.set("HOME", home)
+                            std.sys.Env.Test.set("RECALL_HOME", "$home/index")
+                            std.sys.Env.Test.set(variable, id)
+                            std.sys.Stdio.Capture.feed_text("index local")
+                            let reply = answer(["search", "--workspace", "/demo"])?
+                            assert reply.contains("\"session\":\"s2\"") == (owner != provider || id != "s2")
+                            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+                        }
+                    }
+                }
+            }
+        }?
+    }
+}
