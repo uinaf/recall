@@ -109,6 +109,27 @@ test "Codex's own databases count only once recovery has read them, and then for
     }
 }
 
+test "a Codex database that cannot be read does not undo the rollouts" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            let places = [Wanted { provider: .Codex, root: codex.clone(), options: adapters.Options { recover: true } }]
+            change("$codex/thread_history_1.sqlite", std.sys.Fs.read_text("fixtures/sources/codex-history.sql")?)?
+            std.sys.Fs.write("$codex/state_5.sqlite", std.bytes.of_str("not a database, and long enough to have a header"))?
+            for (layout, asked, reason) in [("", "Second", adapters.Reason.Unreadable), ("CREATE TABLE threads(id TEXT)", "Third", adapters.Reason.Unsupported)] {
+                if !layout.is_empty() {
+                    std.sys.Fs.remove("$codex/state_5.sqlite")?
+                    change("$codex/state_5.sqlite", layout)?
+                }
+                put(codex, rollout(["First", asked.clone()]))?
+                assert run(mut s, places)?[0].scan == adapters.Scan { changed: 1, gaps: [adapters.Gap { session: "", reason }] }
+                assert bodies(mut s)? == ["First", asked.clone()]
+                assert !find(s.sources()?, "codex")?.complete()
+                assert freshness(mut s, places)? == .Stale(.None)
+            }
+        }?
+    }
+}
+
 test "a source that always had gaps gives no time" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
