@@ -245,7 +245,8 @@ fn part_json(part: std.json.Cursor, name: str) -> str fails { std.json.Bad, Refu
                 if !items.is_empty() { items.push(",") }
                 items.push(part_json(item, item.str_or("type", "")?)?)
             }
-            "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(part.str_or("tool_use_id", "")?)},\"content\":[$items]}"
+            let failed = if part.bool_or("is_error", false)? { "\"is_error\":true," } else { "" }
+            "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(part.str_or("tool_use_id", "")?)},$failed\"content\":[$items]}"
         }
         _ => utf8(raw)?,
     }
