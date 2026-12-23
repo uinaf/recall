@@ -4,7 +4,26 @@
 
 An agent-first CLI for finding and citing local coding conversations.
 
-**Early development.** Recall reads OpenCode, Codex, Claude Code and Antigravity history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks more agents.
+**Early development.** Recall reads OpenCode, Codex, Claude Code and Antigravity history. The index format can still change before version 1. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks more agents.
+
+## Install
+
+Take the archive for your system from the [latest release](https://github.com/uinaf/recall/releases/latest), with `SHA256SUMS` beside it.
+
+| System | Archive | Needs |
+| --- | --- | --- |
+| macOS on Apple silicon | `recall-VERSION-macos-arm64.tar.gz` | macOS 15 |
+| Linux on x64 | `recall-VERSION-linux-x64.tar.gz` | glibc 2.34 |
+| Linux on Arm | `recall-VERSION-linux-arm64.tar.gz` | glibc 2.34 |
+
+```sh
+shasum -a 256 --ignore-missing -c SHA256SUMS
+tar -xzf recall-*.tar.gz
+mkdir -p ~/.local/bin && mv recall-*/recall ~/.local/bin/
+recall --version
+```
+
+The macOS binary has only an ad-hoc signature. macOS can block a copy that a browser downloaded, so use `gh release download -R uinaf/recall` or `curl`.
 
 ## Use
 
@@ -121,3 +140,11 @@ Use synthetic examples in issues. Keep real transcripts, private paths and crede
 Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org), and the squashed title decides the next version. A `feat` raises the minor version, and a `fix` or `perf` raises the patch version. Other types publish nothing. A breaking change also raises the minor version until 1.0.
 
 Each release is built, installed and tested offline on every platform before [semantic-release](.releaserc.json) publishes it. The version in the source stays `0.0.0`, because CI sets it.
+
+A run that stops after it pushed the tag leaves a version without a release. Publish the tested archives of that run by hand, and delete a leftover draft first:
+
+```sh
+gh run download RUN_ID --dir run && mkdir release && mv run/*/* release/
+packaging/collect.sh VERSION release
+gh release create vVERSION --verify-tag --generate-notes release/*.tar.gz release/SHA256SUMS
+```
