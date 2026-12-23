@@ -499,3 +499,23 @@ priv fn rollout_id(path: str) -> Option<str> {
     let id = std.text.from_utf8_lossy(stem[end - 36..end])
     if is_uuid(id) { .Some(id) } else { .None }
 }
+
+/// The remote that Codex noted for each thread. Its number in the file name grows with the layout, so
+/// every database counts, and one that cannot be read or has another layout gives nothing.
+priv fn codex_remotes(root: str) -> Vec<(str, str)> needs { sqlite.Native, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return out }
+    for entry in entries {
+        if entry.kind != .File || !entry.name.starts_with("state_") || !entry.name.ends_with(".sqlite") { continue }
+        for row in noted("$root/${entry.name}") catch { Refusal.Unreadable | Refusal.UnsupportedSchema | Refusal.BadRecord => continue } { out.push(row.clone()) }
+    }
+    out
+}
+
+priv fn noted(path: str) -> Vec<(str, str)> needs { sqlite.Native, std.sys.Fs } fails { Refusal } {
+    let db = open_source(path)?
+    defer db.close()
+    let out: Vec<(str, str)> = []
+    for row in ask(mut db, "SELECT id, git_origin_url FROM threads WHERE git_origin_url != ''", [])? { out.push((text(row[0])?, text(row[1])?)) }
+    out
+}

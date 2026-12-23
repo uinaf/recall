@@ -71,7 +71,9 @@ priv fn Store.write_session(mut s: Store, session: Session, messages: [Message],
     }
     write(mut s.db, """
 INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin) VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, parent_id = excluded.parent_id, origin = excluded.origin
+ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, parent_id = excluded.parent_id, origin = excluded.origin,
+  repository = CASE WHEN workspace = excluded.workspace OR evidence = 'recorded' THEN repository END,
+  evidence = CASE WHEN workspace = excluded.workspace OR evidence = 'recorded' THEN evidence END
 """, [
         .Text(session_id.clone()), .Text(session.source_id.clone()), .Text(session.native_id.clone()),
         .Text(session.workspace.clone()), optional(parent), wire(session.origin),
@@ -130,16 +132,33 @@ ON CONFLICT(id) DO UPDATE SET ordinal = excluded.ordinal, role = excluded.role, 
     ])?
 }
 
+/// Saves that the agent itself wrote down the `repository` of a conversation. Nothing outranks that.
+pub fn Store.put_recorded(mut s: Store, source_id: str, native_id: str, repository: str) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    write(mut s.db, """
+UPDATE sessions SET repository = ?1, evidence = 'recorded'
+WHERE id = ?2 AND (repository IS NOT ?1 OR evidence IS NOT 'recorded')
+""", [.Text(repository.clone()), .Text(contract.derive_id("s", [source_id.clone(), native_id.clone()]))])?
+}
+
+/// Saves the repository of every conversation in the folder `workspace` that has none, or only an
+/// inferred one. Without a `repository` they lose the inferred one.
+pub fn Store.put_repository(mut s: Store, workspace: str, repository: Option<str>, evidence: contract.Evidence) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    write(mut s.db, """
+UPDATE sessions SET repository = ?1, evidence = CASE WHEN ?1 IS NOT NULL THEN ?2 END
+WHERE workspace = ?3 AND (evidence IS NULL OR evidence = 'inferred') AND repository IS NOT ?1
+""", [optional(repository), wire(evidence), .Text(workspace.clone())])?
+}
+
 /// Inserts one archive record with its original ID. Headers and trailers carry no content.
 pub fn Store.restore(mut s: Store, record: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     match record {
         .Header { .. } | .Trailer { .. } => {}
         .Source { id, provider } => s.put_source(id, provider, .None)?,
-        .Session { id, source_id, native_id, workspace, parent_id, origin } => write(mut s.db, """
-INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin) VALUES (?, ?, ?, ?, ?, ?)
+        .Session { id, source_id, native_id, workspace, parent_id, origin, repository, evidence } => write(mut s.db, """
+INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin, repository, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 """, [
             .Text(id.clone()), .Text(source_id.clone()), .Text(native_id.clone()), .Text(workspace.clone()),
-            optional(parent_id), wire(origin),
+            optional(parent_id), wire(origin), optional(repository), if evidence is .Some(e) { wire(e) } else { .Null },
         ])?,
         .Message { id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata } => s.put_message(session_id, id, Message {
             native_key: native_key.clone(), ordinal, role, origin, body: body.clone(), time_ms, metadata: metadata.clone(),

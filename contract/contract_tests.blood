@@ -66,19 +66,21 @@ fn refused(line: u64, reason: Reason) -> Option<ArchiveError> { .Some(ArchiveErr
 
 test "accepts the shared archive and writes the same bytes" {
     provide { std.sys.Host } {
-        let text = fixture("archive-v1.jsonl")?
-        let lines = text.lines()
-        assert lines.len() == 11
-        assert read_all(lines) == .None
-        let c = Checker.new()
-        let out = ""
-        for line in lines {
-            let .Some(record) = Record.decode(line) else { fail std.NotFound {} }
-            if record is .Trailer { .. } { assert record == c.trailer() }
-            out.push(c.write(record)?)
+        for name in ["archive-v1.jsonl", "archive-v2.jsonl"] {
+            let text = fixture(name)?
+            let lines = text.lines()
+            assert lines.len() == 11
+            assert read_all(lines) == .None
+            let c = Checker.new()
+            let out = ""
+            for line in lines {
+                let .Some(record) = Record.decode(line) else { fail std.NotFound {} }
+                if record is .Trailer { .. } { assert record == c.trailer() }
+                out.push(c.write(record)?)
+            }
+            c.finish()?
+            assert out == text
         }
-        c.finish()?
-        assert out == text
     }
 }
 
@@ -103,9 +105,20 @@ test "refuses damaged archives" {
 test "refuses unsupported versions before reading further" {
     provide { std.sys.Host } {
         let ok = archive()?
-        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":2")) == refused(1, .UnsupportedVersion)
-        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":2,\"new\":true")) == refused(1, .UnsupportedVersion)
+        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":3")) == refused(1, .UnsupportedVersion)
+        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":3,\"new\":true")) == refused(1, .UnsupportedVersion)
         assert read_resealed(edited(ok, 1, "\"v\":1,", "")) == refused(1, .Malformed)
+    }
+}
+
+test "a session has a repository and its evidence, or neither, and only from version 2 on" {
+    provide { std.sys.Host } {
+        let ok = fixture("archive-v2.jsonl")?.lines()
+        assert read_resealed(ok) == .None
+        assert read_resealed(edited(ok, 1, "\"v\":2", "\"v\":1")) == refused(3, .Malformed)
+        assert read_resealed(edited(ok, 3, ",\"evidence\":\"recorded\"", "")) == refused(3, .Malformed)
+        assert read_resealed(edited(ok, 3, ",\"repository\":\"github.com/demo/app\"", "")) == refused(3, .Malformed)
+        assert read_resealed(edited(ok, 3, "\"recorded\"", "\"guessed\"")) == refused(3, .Malformed)
     }
 }
 

@@ -3,6 +3,10 @@ namespace contract
 
 pub const VERSION: u32 = 1
 
+/// The archive version that recall writes. It reads every version from 1 on. Version 2 adds the
+/// repository of a session.
+pub const ARCHIVE_VERSION: u32 = 2
+
 /// The largest ordinal or generation, because SQLite integers are signed.
 pub const MAX_COUNT: u64 = 9223372036854775807
 
@@ -24,11 +28,23 @@ pub enum Role { User, Assistant, System, Tool }
 @std.Json(rename_all: "snake_case")
 pub enum Kind { Native, Recovered }
 
+/// How the repository of a conversation is known, from the surest on.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Evidence {
+    /// The agent wrote it down.
+    Recorded,
+    /// Its folder belonged to the repository when recall looked.
+    Git,
+    /// Other conversations in the folder, or where the folder was, point to it.
+    Inferred,
+}
+
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Counts { pub source: u64, pub session: u64, pub message: u64 }
 
-/// One archive line. Local roots, cursors and row numbers never appear in an archive.
+/// One archive line. A session has both `repository` and `evidence` or neither. Local roots, cursors and row numbers never appear in an archive.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
 pub enum Record {
@@ -41,6 +57,8 @@ pub enum Record {
         workspace: str,
         parent_id: Option<str>,
         origin: SessionOrigin,
+        @std.Json(omit_empty) repository: Option<str>,
+        @std.Json(omit_empty) evidence: Option<Evidence>,
     },
     Message {
         id: str,

@@ -1,0 +1,172 @@
+/// Tells which Git repository a folder belongs to, without running Git.
+namespace repository
+
+/// The names of one repository. `remote` is the same in every clone. `local` is the same in every
+/// linked worktree of one clone, and means nothing on another computer.
+@derive(std.Eq, std.Show)
+pub struct Names { pub remote: Option<str> = .None, pub local: Option<str> = .None }
+
+/// The name to save for a conversation.
+pub fn Names.best(n: Names) -> Option<str> { if n.remote is .Some(name) { .Some(name.clone()) } else { n.local.clone() } }
+
+/// How a name starts that must not leave this computer.
+pub const LOCAL: str = "local:"
+
+/// The longest Git file that is read. A larger one is no repository file that a person wrote.
+priv const MAX_FILE: u64 = 1048576
+
+/// The repository around `folder`, or no names when there is none or its files cannot be read. The
+/// closest `.git` decides, even when it is broken. A repository of the whole `home` folder counts only for `home` itself.
+pub fn around(folder: str, home: str) -> Names needs { std.sys.Fs } {
+    let none = Names {}
+    if !folder.starts_with("/") { return none }
+    let start = std.sys.Fs.resolve(folder) ?? ""
+    if start.is_empty() || !is_kind(start, .Dir) { return none }
+    let top = std.sys.Fs.resolve(home) ?? home.clone()
+    let at = start.clone()
+    loop {
+        if std.sys.Fs.exists("$at/.git") ?? false {
+            if at == top && at != start { return none }
+            return names_at(at)
+        }
+        if at == "/" || at.is_empty() { return none }
+        at = parent(at)
+    }
+}
+
+priv fn names_at(root: str) -> Names needs { std.sys.Fs } {
+    let git = "$root/.git"
+    if !is_kind(git, .Dir) {
+        let .Some(link) = small_text(git) else { return Names {} }
+        if !link.starts_with("gitdir:") { return Names {} }
+        git = below(root, link["gitdir:".len()..].trim())
+    }
+    if !(std.sys.Fs.exists("$git/HEAD") ?? false) { return Names {} }
+    let shared = if small_text("$git/commondir") is .Some(link) { below(git, link.trim()) } else { git }
+    let .Some(config) = small_text("$shared/config") else { return Names {} }
+    let place = std.sys.Fs.resolve(shared) ?? ""
+    if place.is_empty() { return Names {} }
+    Names { remote: remote_in(config), local: .Some("$LOCAL$place") }
+}
+
+/// The name of a clone's `origin`, or of its only remote.
+priv fn remote_in(config: str) -> Option<str> {
+    let urls = remote_urls(config)
+    for (name, url) in urls { if name == "origin" { return name_of(url) } }
+    let first: Option<str> = .None
+    for (name, _) in urls {
+        if first is .Some(known) && known != name { return .None }
+        first = .Some(name.clone())
+    }
+    if urls.is_empty() { .None } else { name_of(urls[0].1) }
+}
+
+/// The name in a remote's URL: its host and path, without a user, a password or a query. Two URLs of
+/// one repository give one name. A path on this computer gives none.
+pub fn name_of(url: str) -> Option<str> {
+    let text = url.trim()
+    for c in std.bytes.of_str(text) { if c <= 32 || c == 127 || c == '\\' { return .None } }
+    let scheme = ""
+    let host = ""
+    let path = ""
+    if text.contains("://") {
+        let at = text.find("://") ?? 0
+        scheme = std.text.ascii_lower_str(text[..at].clone())
+        if scheme == "file" { return .None }
+        let rest = text[at + 3..]
+        let end = rest.find("/") ?? rest.len()
+        host = rest[..end].clone()
+        path = rest[end..].clone()
+    } else {
+        let colon = text.find(":") ?? text.len()
+        if colon >= (text.find("/") ?? text.len()) { return .None }
+        host = text[..colon].clone()
+        path = text[colon + 1..].clone()
+    }
+    let users = host.split("@")
+    host = std.text.ascii_lower_str(users[users.len() - 1])
+    for (name, port) in [("https", ":443"), ("http", ":80"), ("ssh", ":22"), ("git", ":9418")] {
+        if scheme == name { host = (host.strip_suffix(port) ?? host).clone() }
+    }
+    path = path.split("?")[0].split("#")[0].clone()
+    path = std.text.trim_bytes(path, |c| c == '/').clone()
+    path = std.text.trim_bytes(path.strip_suffix(".git") ?? path, |c| c == '/').clone()
+    if host.is_empty() || path.is_empty() { return .None }
+    if host == "github.com" { path = std.text.ascii_lower_str(path) }
+    .Some("$host/$path")
+}
+
+/// The remotes in a Git configuration with their first URL, in order. Included files are not read.
+priv fn remote_urls(config: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let remote: Option<str> = .None
+    for whole in config.replace("\\\n", "").replace("\\\r\n", "").lines() {
+        let line = whole.trim()
+        if line.starts_with("[") {
+            let (name, end) = section(line)
+            remote = name
+            line = line[end..].trim()
+        }
+        let .Some(name) = remote else { continue }
+        let equals = line.find("=") ?? 0
+        if equals == 0 || std.text.ascii_lower_str(line[..equals].trim()) != "url" { continue }
+        let seen = std.slice.any(out) { known => known.0 == name }
+        if !seen { out.push((name.clone(), plain_value(line[equals + 1..].trim()))) }
+    }
+    out
+}
+
+/// The remote that the section header at the start of `line` names, and where the header ends.
+priv fn section(line: str) -> (Option<str>, u64) {
+    let bytes = std.bytes.of_str(line)
+    let quoted = false
+    let from: u64 = 0
+    let to: u64 = 0
+    let i: u64 = 1
+    while i < bytes.len() && (quoted || bytes[i] != ']') {
+        if quoted && bytes[i] == '\\' { i += 2; continue }
+        if bytes[i] == '"' {
+            if quoted { to = i } else { from = i + 1 }
+            quoted = !quoted
+        }
+        i += 1
+    }
+    if i >= bytes.len() { return (.None, line.len()) }
+    if to == 0 || std.text.ascii_lower_str(line[1..from - 1].trim()) != "remote" { return (.None, i + 1) }
+    (.Some(line[from..to].clone().replace("\\\"", "\"").replace("\\\\", "\\")), i + 1)
+}
+
+/// A value without its quotes, escapes and comment.
+priv fn plain_value(text: str) -> str {
+    let out = ""
+    let quoted = false
+    let escaped = false
+    for c in text.chars() {
+        if escaped { out.push_char(c); escaped = false; continue }
+        if c == '\\' { escaped = true; continue }
+        if c == '"' { quoted = !quoted; continue }
+        if !quoted && (c == '#' || c == ';') { break }
+        out.push_char(c)
+    }
+    out.trim().clone()
+}
+
+priv fn below(folder: str, path: str) -> str { if path.starts_with("/") { path.clone() } else { "$folder/$path" } }
+
+priv fn parent(path: str) -> str {
+    let parts = path.split("/")
+    let up = path[..path.len() - parts[parts.len() - 1].len() - 1]
+    if up.is_empty() { "/" } else { up.clone() }
+}
+
+priv fn is_kind(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    stat.kind == kind
+}
+
+/// The text of a regular file. Opening a named pipe would wait forever.
+priv fn small_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    if stat.kind != .File || stat.len > MAX_FILE { return .None }
+    .Some(std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None })
+}

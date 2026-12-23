@@ -1,0 +1,48 @@
+namespace repository
+
+test "names a remote by host and path" {
+    for (url, name) in [
+        ("https://github.com/Demo/App.git", "github.com/demo/app"), ("git@github.com:demo/app.git", "github.com/demo/app"),
+        ("ssh://git@github.com:22/demo/app/", "github.com/demo/app"), ("https://GitHub.com:443/demo/app", "github.com/demo/app"),
+        ("git://github.com/demo/app", "github.com/demo/app"), ("git@github.com:/demo/app", "github.com/demo/app"),
+        ("https://me:p@ss@git.example/Demo/App?token=x#y", "git.example/Demo/App"), ("https://git.example:8443/demo/app", "git.example:8443/demo/app"),
+        ("ssh://git@git.example:2222/demo/app.git", "git.example:2222/demo/app"), ("work:demo/app", "work/demo/app"), (" https://a.b/c/d/e.git ", "a.b/c/d/e"),
+    ] { std.test.assert_eq(url, name_of(url), .Some(name.clone())) }
+    for url in ["", "/srv/app.git", "../app", "file:///srv/app", "C:\\app", "https://", "https://github.com/", "https://github.com/.git", "git@github.com:", "https://a b/c", "./a:b", "app"] {
+        std.test.assert_eq(url, name_of(url), .None)
+    }
+}
+
+test "reads the remotes of a Git configuration" {
+    for (config, name) in [
+        ("[remote \"origin\"]\n\turl = https://a.b/c\n", "a.b/c"),
+        ("[Remote \"up\"]\nurl=https://a.b/up\n[remote \"origin\"]\nfetch = x\nURL = \"https://a.b/c\" ; note\n", "a.b/c"),
+        ("[remote \"origin\"] url = https://a.b/c # note\nurl = https://a.b/second\n", "a.b/c"),
+        ("[remote \"only\"]\nurl = https://a.b/c\n[branch \"origin\"]\nurl = https://a.b/no\n", "a.b/c"),
+    ] { std.test.assert_eq(config, remote_in(config), .Some(name.clone())) }
+    for config in [
+        "", "[remote \"a\"]\nurl = https://a.b/1\n[remote \"b\"]\nurl = https://a.b/2\n", "[remote \"origin\"]\n", "[remote]\nurl = https://a.b/c\n",
+        "# [remote \"origin\"]\nurl = https://a.b/c\n", "[remote \"origin\"", "[remote \"origin\"]\nurl = /srv/app\n[remote \"b\"]\nurl = https://a.b/2\n", "\\", "[\"\\",
+    ] { std.test.assert_eq(config, remote_in(config), .None) }
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, std.bytes.of_str(text))? }
+
+test "the closest repository decides, and a broken one gives no name" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("recall-repository")?
+        defer { dir.close() ?? () }
+        let home = std.sys.Fs.resolve(dir.path())?
+        for folder in ["$home/.git", "$home/plain", "$home/app/.git", "$home/app/sub/deep", "$home/app/broken", "$home/app/empty/.git"] { std.sys.Fs.make_dir_all(folder)? }
+        for root in [home.clone(), "$home/app"] {
+            write("$root/.git/HEAD", "ref: refs/heads/main\n")?
+            write("$root/.git/config", "[remote \"origin\"]\nurl = https://a.b/${if root == home { "home" } else { "app" }}\n")?
+        }
+        write("$home/app/broken/.git", "gitdir: /nowhere\n")?
+        assert around(home, home).remote == .Some("a.b/home")
+        assert around("$home/plain", home) == Names {}
+        assert around("$home/plain", "/other").remote == .Some("a.b/home")
+        assert around("$home/app/sub/deep", home) == Names { remote: .Some("a.b/app"), local: .Some("local:$home/app/.git") }
+        for folder in ["$home/app/broken", "$home/app/empty", "$home/app/gone", "$home/app/.git/HEAD", "", "app"] { assert around(folder, home) == Names {} }
+    }
+}

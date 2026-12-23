@@ -40,8 +40,9 @@ priv fn covers(sources: [store.Source], places: [Wanted]) -> bool needs { std.sy
     true
 }
 
-/// Indexes `places`, then every source from an earlier run that they do not cover.
-pub fn refresh(mut s: store.Store, places: [Wanted], recover: bool) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.os.Errno } {
+/// Indexes `places`, then every source from an earlier run that they do not cover. Then it saves the
+/// repository of each conversation, because the folder may be gone later. `home` is the user's home folder.
+pub fn refresh(mut s: store.Store, places: [Wanted], recover: bool, home: str = "/") -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.os.Errno } {
     let out = run(mut s, present(places))?
     let done: Set<str> = Set.new()
     for o in out { let _ = done.insert(o.id.clone()) }
@@ -53,7 +54,44 @@ pub fn refresh(mut s: store.Store, places: [Wanted], recover: bool) -> Vec<Outco
         rest.push(Wanted { provider, root: root.clone(), options: adapters.Options { recover } })
     }
     for o in run(mut s, rest)? { out.push(o.clone()) }
+    settle(mut s, home)?
     out
+}
+
+priv fn settle(mut s: store.Store, home: str) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
+    let recorded: Vec<(str, str, str)> = []
+    for source in s.sources()? {
+        let .Some(root) = source.root else { continue }
+        let .Some(provider) = adapters.Provider.from_name(source.provider) else { continue }
+        let remotes = provider.remotes(root)
+        for (session, url) in remotes {
+            if repository.name_of(url) is .Some(name) { recorded.push((source.id.clone(), session.clone(), name)) }
+        }
+    }
+    s.update() { mut s =>
+        for (source, session, name) in recorded { s.put_recorded(source, session, name)? }
+        for place in s.unsettled()? {
+            if judge(place, home) is .Some((name, evidence)) { s.put_repository(place.workspace, name, evidence)? }
+        }
+    }?
+}
+
+priv const NESTED: str = "/.claude/worktrees/"
+
+/// The repository of the conversations in a folder that did not record one, or no repository when the
+/// evidence disagrees. There is no verdict without evidence, and then what is saved stays.
+priv fn judge(place: store.Place, home: str) -> Option<(Option<str>, contract.Evidence)> needs { std.sys.Fs } {
+    if place.recorded.len() > 1 { return .Some((.None, .Inferred)) }
+    let now = repository.around(place.workspace, home)
+    if place.recorded.len() == 1 {
+        let name = place.recorded[0].clone()
+        if now.remote is .Some(other) && other != name { return .Some((.None, .Inferred)) }
+        return .Some((.Some(name), .Inferred))
+    }
+    if now.best() is .Some(name) { return .Some((.Some(name), .Git)) }
+    if !place.workspace.contains(NESTED) || there(place.workspace) { return .None }
+    if repository.around(place.workspace.split(NESTED)[0], home).best() is .Some(name) { return .Some((.Some(name), .Inferred)) }
+    .None
 }
 
 /// Indexes each source in its own update, so one bad source cannot hold back the others.

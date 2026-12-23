@@ -216,6 +216,7 @@ priv fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails {
 priv fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Failed } {
     let dir = data_dir()?
     let from = places(recover)?
+    let base = home()?
     let why = ""
     let failed = Failed { code: .Internal, next: .Some("recall doctor") }
     let _ = try {
@@ -224,7 +225,7 @@ priv fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sy
         defer std.sys.Fs.close_quiet(move turn)
         let s = store.Store.create("$dir/index.db")?
         defer s.close()
-        for o in index.refresh(mut s, from, recover)? {
+        for o in index.refresh(mut s, from, recover, base)? {
             std.sys.Stdio.eprintln("${o.id}: ${o.scan.changed} changed, ${o.scan.unchanged} unchanged, ${o.scan.lost} lost, ${o.scan.gaps.len()} gaps")
         }
     } catch {
