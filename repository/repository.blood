@@ -43,7 +43,7 @@ priv fn names_at(root: str) -> Names needs { std.sys.Fs } {
     let .Some(config) = small_text("$shared/config") else { return Names {} }
     let place = std.sys.Fs.resolve(shared) ?? ""
     if place.is_empty() { return Names {} }
-    Names { remote: remote_in(config), local: .Some("${contract.LOCAL}$place") }
+    Names { remote: remote_in(config), local: .Some("${contract.LOCAL}${place[1..]}") }
 }
 
 /// The name of a clone's `origin`, or of its only remote.
@@ -85,6 +85,7 @@ pub fn name_of(url: str) -> Option<str> {
     for (name, port) in [("https", ":443"), ("http", ":80"), ("ssh", ":22"), ("git", ":9418")] {
         if scheme == name { host = (host.strip_suffix(port) ?? host).clone() }
     }
+    host = (host.strip_suffix(":") ?? host).clone()
     path = path.split("?")[0].split("#")[0].clone()
     path = std.text.trim_bytes(path, |c| c == '/').clone()
     path = std.text.trim_bytes(path.strip_suffix(".git") ?? path, |c| c == '/').clone()
