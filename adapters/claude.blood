@@ -1,7 +1,7 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-priv const CLAUDE_READER: str = "claude-3"
+priv const CLAUDE_READER: str = "claude-4"
 
 /// Larger embedded files are left out of the index. A marker keeps their type and size.
 priv const MAX_EMBEDDED: u64 = 4096
@@ -105,7 +105,7 @@ priv fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> (store.
         let .Some((role, origin, body, parts)) = turn(json, queued, kind, session.origin)? else { continue }
         let place = if cwd == session.workspace { "" } else { "\"cwd\":${std.json.encode(cwd)}," }
         if queued is .Some(_) { place.push("\"queued\":true,") }
-        if role == .System && body.starts_with("<command-name>") { place.push("\"command\":true,") }
+        if role == .System && without_reminders(body).starts_with("<command-name>") { place.push("\"command\":true,") }
         messages.push(store.Message {
             native_key: key, ordinal: line - 1, role, origin, body,
             time_ms: match json.opt_str("timestamp")? { .Some(stamp) => millis(stamp)?, .None => .None },

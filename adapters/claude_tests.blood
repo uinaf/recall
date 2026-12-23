@@ -114,6 +114,23 @@ test "keeps prompts that were sent while the agent was working" {
     }
 }
 
+test "marks a command, because its answer belongs to no earlier prompt" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_claude() { mut s, home =>
+            let command = "<command-name>/review</command-name>"
+            let all = ""
+            for one in [
+                typed("a", "One"), said("user", "b", "", quoted(command)), said("user", "c", "", quoted("<system-reminder>x</system-reminder>\n$command")),
+                said("user", "d", "", quoted("<task-notification>done</task-notification>")),
+            ] { all.push(one) }
+            put("$home/projects/-demo/$FIRST.jsonl", all)?
+            assert scan_there(mut s, home)? == Scan { changed: 1 }
+            let marks = s.ask("SELECT json_extract(metadata, '$$.command') FROM messages ORDER BY ordinal", [])?
+            assert marks == [[.Null], [.Int(1)], [.Int(1)], [.Null]]
+        }?
+    }
+}
+
 test "keeps tool calls and marks large images" {
     provide { sqlite.Native, std.sys.Host } {
         with_claude() { mut s, home =>
