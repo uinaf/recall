@@ -93,3 +93,26 @@ head -c 5000 /dev/zero | tr '\0' a | expect 2 "$(error invalid_input)" search --
 echo >>"$home/.codex/sessions/rollout-00000000-0000-4000-8000-000000000003.jsonl"
 run read "$asked" --workspace /demo | grep -q '"snapshot":"20' || { echo "a stale read has no snapshot" >&2; exit 1; }
 run doctor | grep -q '"index":"stale".*"next":"recall index"' || { echo "doctor does not report a stale index" >&2; exit 1; }
+
+run index >/dev/null
+expect 4 "$refused" export "$home/archives"
+thread 3 /elsewhere '"cli"' <<'END'
+user Keep the index local over there
+agent Only elsewhere.
+END
+run index >/dev/null
+run export "$home/archives" >"$home/first"
+file=$(sed -n 's/.*"path":"\([^"]*\)".*/\1/p' "$home/first")
+[ "$file" = "$home/archives/recall-000001.jsonl" ]
+expect 0 "$(cat "$home/first")" verify "$file"
+rm -rf "$home/.codex"
+expect 0 "$(cat "$home/first")" restore "$file" --to "$home/restored"
+expect 2 "$(error invalid_input)" restore "$file" --to "$home/restored"
+expect 2 "$(error invalid_input)" restore "$home/absent" --to "$home/other"
+restored() { env -i HOME="$home" RECALL_HOME="$home/restored" "$bin" "$@"; }
+want="{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}"
+[ "$(restored read "$asked" --workspace /demo --reply)" = "$want" ] || { echo "a restored index lost a reply" >&2; exit 1; }
+[ "$(echo 'index local' | restored search --workspace /demo)" = "$(echo 'index local' | run search --workspace /demo | sed 's/,"snapshot":"[^"]*"//')" ]
+sed 's/Use SQLite/Use sqlite/' "$file" >"$home/changed"
+expect 5 "$(error invalid_archive)" verify "$home/changed"
+expect 5 "$(error invalid_archive)" restore "$home/changed" --to "$home/other"

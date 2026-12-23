@@ -132,6 +132,7 @@ test "refuses broken order, identity and references" {
         assert read_resealed(without(ok, 1)) == refused(1, .OutOfOrder)
         assert read_resealed(swapped(ok, 3)) == refused(4, .OutOfOrder)
         assert read_resealed(swapped(ok, 5)) == refused(6, .OutOfOrder)
+        assert read_resealed(edited(ok, 4, "\"native_id\":\"s3\"", "\"native_id\":\"s2\"")) == refused(4, .Duplicate)
         assert read_resealed(edited(ok, 7, "\"ordinal\":5", "\"ordinal\":4")) == refused(7, .Duplicate)
         assert read_resealed(edited(ok, 7, "mb276a51666fe6d51", "ma5612005b1fe4107")) == refused(7, .Duplicate)
         assert read_resealed(edited(ok, 1, "local-1", "local-2")) == refused(2, .BrokenReference)

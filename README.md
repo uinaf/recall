@@ -4,7 +4,7 @@
 
 An agent-first CLI for finding and citing local coding conversations.
 
-**Early development.** Recall reads OpenCode and Codex history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks archives, the bundled skill and more agents.
+**Early development.** Recall reads OpenCode and Codex history. There is no release yet, and the index format can still change. The [roadmap](https://github.com/uinaf/recall/issues/1) tracks the bundled skill and more agents.
 
 ## Use
 
@@ -23,6 +23,23 @@ recall read m7 --workspace "$PWD" --reply
 - A reply with a `snapshot` time may miss anything newer than that time.
 - `recall doctor` shows what the index covers and which agents it cannot read.
 - Replies are JSON on standard output. `recall --help` lists every option.
+
+## Archives
+
+An archive is one checked JSONL file with everything in the index. It can rebuild the index on a machine that has none of the original history.
+
+```sh
+recall export ~/recall-archives
+recall verify ~/recall-archives/recall-000001.jsonl
+recall restore ~/recall-archives/recall-000001.jsonl --to ~/recall-restored
+RECALL_HOME=~/recall-restored recall doctor
+```
+
+- Export refuses an index with gaps, and keeps the newest two archives.
+- Restore only fills a new index. It never changes the files that OpenCode or Codex own.
+- Archives are plain text that only you can read. Encrypt them before they leave the machine.
+
+## Privacy
 
 The index holds private text. It lives in `~/.local/share/recall`, or in `RECALL_HOME`.
 

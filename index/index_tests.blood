@@ -240,6 +240,27 @@ test "history that moved while unreadable keeps its identity" {
     }
 }
 
+test "restored history continues when its live source is indexed" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            let _ = run(mut s, both(opencode, codex))?
+            let records: Vec<contract.Record> = []
+            s.each_record() { r => records.push(r.clone()) }?
+            let ids = s.sources()?
+            let r = store.Store.create("$codex-restored.db")?
+            defer r.close()
+            r.update() { mut r => for record in records { r.restore(record)? } }?
+            assert knows(mut r, both(opencode, codex))?
+            assert freshness(mut r)? == .Current
+            let _ = run(mut r, both(opencode, codex))?
+            let after = r.sources()?
+            assert after.len() == 2
+            for i in 0..2 { assert after[i].id == ids[i].id }
+            assert bodies(mut r)? == bodies(mut s)?
+        }?
+    }
+}
+
 test "names agents whose history cannot be read yet" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut _s, _opencode, codex =>

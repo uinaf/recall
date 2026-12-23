@@ -28,6 +28,7 @@ pub struct Checker {
     priv listed: Vec<str>
     priv sources: Set<str>
     priv sessions: Set<str>
+    priv claimed: Set<str>
     priv messages: Map<str, bool>
     priv unproven: u64
     priv counts: Counts
@@ -42,6 +43,7 @@ pub fn Checker.new() -> Checker {
         listed: [],
         sources: Set.new(),
         sessions: Set.new(),
+        claimed: Set.new(),
         messages: Map.new(),
         unproven: 0,
         counts: Counts { source: 0, session: 0, message: 0, provenance: 0 },
@@ -124,15 +126,17 @@ fn Checker.accept(mut c: Checker, record: Record, text: str) fails { ArchiveErro
             c.enter(HEADER, key("", 0, ""))?
             c.listed = sources.clone()
         }
-        .Source { id, .. } => {
+        .Source { id, r#namespace, .. } => {
             c.enter(SOURCE, key(id, 0, ""))?
             if c.listed.get_view(c.counts.source) is .Some(want) && want == id {} else { fail c.refuse(.BrokenReference) }
+            if !c.claimed.insert("source ${r#namespace}") { fail c.refuse(.Duplicate) }
             let _ = c.sources.insert(id.clone())
             c.counts.source += 1
         }
-        .Session { id, source_id, .. } => {
+        .Session { id, source_id, native_id, .. } => {
             c.enter(SESSION, key(id, 0, ""))?
             if !c.sources.contains(source_id) { fail c.refuse(.BrokenReference) }
+            if !c.claimed.insert("session ${source_id.len()} $source_id $native_id") { fail c.refuse(.Duplicate) }
             let _ = c.sessions.insert(id.clone())
             c.counts.session += 1
         }

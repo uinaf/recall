@@ -4,6 +4,7 @@ Package {
     entry: "recall.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     deps: [
+        Dep { name: "archive", caps: [.Fs], allow_ffi: true },
         Dep { name: "contract", caps: [] },
         Dep { name: "index", caps: [.Clock, .Fs, .Random], allow_ffi: true },
         Dep { name: "query", caps: [.Fs], allow_ffi: true },
