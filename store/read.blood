@@ -91,7 +91,7 @@ pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) n
         visit(.Source { id: text(row[0])?, provider: text(row[1])? })?
     }?
     s.db.each("SELECT id, source_id, native_id, workspace, parent_id, origin, repository, evidence FROM sessions ORDER BY id", []) { move row =>
-        let shared = maybe_text(row[6])? is .Some(name) && !name.starts_with(repository.LOCAL)
+        let shared = maybe_text(row[6])? is .Some(name) && !name.starts_with(contract.LOCAL)
         visit(.Session {
             id: text(row[0])?, source_id: text(row[1])?, native_id: text(row[2])?, workspace: text(row[3])?,
             parent_id: maybe_text(row[4])?, origin: unwire(row[5])?,

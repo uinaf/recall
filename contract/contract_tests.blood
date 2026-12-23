@@ -119,6 +119,7 @@ test "a session has a repository and its evidence, or neither, and only from ver
         assert read_resealed(edited(ok, 3, ",\"evidence\":\"recorded\"", "")) == refused(3, .Malformed)
         assert read_resealed(edited(ok, 3, ",\"repository\":\"github.com/demo/app\"", "")) == refused(3, .Malformed)
         assert read_resealed(edited(ok, 3, "\"recorded\"", "\"guessed\"")) == refused(3, .Malformed)
+        assert read_resealed(edited(ok, 3, "github.com/demo/app", "local:/demo/.git")) == refused(3, .Malformed)
     }
 }
 

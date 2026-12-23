@@ -314,8 +314,9 @@ test "saves the repository from the surest evidence, and keeps it when the folde
             ]
             change("$codex/state_9.sqlite", "CREATE TABLE threads(id TEXT, git_origin_url TEXT)")?
             note(codex, 1, "https://github.com/demo/before")?
-            note(codex, 2, "https://me:pw@github.com/demo/noted.git")?
+            note(codex, 2, "https://me:pw@github.com/demo/older.git")?
             std.sys.Fs.write("$codex/state_8.sqlite", std.bytes.of_str("not a database"))?
+            change("$codex/state_10.sqlite", "CREATE TABLE threads(id TEXT, git_origin_url TEXT); INSERT INTO threads VALUES ('${THREAD.replace("0001", "0002")}', 'https://github.com/demo/noted')")?
             std.sys.Fs.remove_tree(live)?
             let _ = refresh(mut s, places, false)?
             let after = [

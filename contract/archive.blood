@@ -135,6 +135,7 @@ priv fn Checker.accept(mut c: Checker, record: Record, text: str) fails { Archiv
         }
         .Session { id, source_id, native_id, repository, evidence, .. } => {
             if repository.is_some() != evidence.is_some() || c.version < 2 && repository.is_some() { fail c.refuse(.Malformed) }
+            if repository is .Some(name) && name.starts_with(LOCAL) { fail c.refuse(.Malformed) }
             c.enter(SESSION, key(id, 0, ""))?
             if !c.sources.contains(source_id) { fail c.refuse(.BrokenReference) }
             if id != derive_id("s", [source_id.clone(), native_id.clone()]) { fail c.refuse(.WrongId) }

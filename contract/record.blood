@@ -28,6 +28,10 @@ pub enum Role { User, Assistant, System, Tool }
 @std.Json(rename_all: "snake_case")
 pub enum Kind { Native, Recovered }
 
+/// How the name of a repository starts that has no remote. Another computer may have a different
+/// repository at that path, so no archive can hold one.
+pub const LOCAL: str = "local:"
+
 /// How the repository of a conversation is known, from the surest on.
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "snake_case")
