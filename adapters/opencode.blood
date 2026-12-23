@@ -1,0 +1,146 @@
+/// Readers for each agent's own history. They never write to it.
+namespace adapters
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Refusal {
+    /// The source has a layout that this version cannot read.
+    UnsupportedSchema,
+    /// A field that identifies or orders history is missing or has the wrong type.
+    BadRecord,
+}
+
+/// What one scan did. A session in `collided` keeps its previous content and is retried next time.
+@derive(std.Eq, std.Show)
+pub struct Scan { pub changed: u64, pub unchanged: u64, pub collided: Vec<str> }
+
+/// Part of every cursor. Increase it when the same source must produce different records.
+const OPENCODE_READER: i64 = 1
+
+const OPENCODE_SESSIONS: str = """
+SELECT s.id, s.directory, s.parent_id, json_array(?, s.directory, s.parent_id, m.n, m.edited, m.seq, p.n, p.edited)
+FROM session_v2 s
+LEFT JOIN (SELECT session_id, count(*) n, max(time_updated) edited, max(seq) seq FROM session_message GROUP BY 1) m ON m.session_id = s.id
+LEFT JOIN (SELECT session_id, count(*) n, max(time_updated) edited FROM session_part GROUP BY 1) p ON p.session_id = s.id
+ORDER BY s.id
+"""
+
+/// Provider signatures and credential IDs stay behind. They are useless elsewhere.
+const OPENCODE_MESSAGES: str = """
+SELECT m.id, m.seq, m.type, m.time_created, json_remove(m.data, '$.native', '$.credentialID'),
+  (SELECT json_group_array(json(json_remove(p.data, '$.native')) ORDER BY p.ordinal) FROM session_part p WHERE p.message_id = m.id)
+FROM session_message m
+WHERE m.session_id = ? AND m.type NOT IN ('idle', 'agent-switched', 'model-switched', 'location-switched')
+ORDER BY m.seq
+"""
+
+/// Copies every changed session of the OpenCode database at `path` into the current update of `s`.
+///
+/// The whole scan reads one snapshot. A session deleted from OpenCode stays in the index.
+pub fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, std.json.Bad, Refusal } {
+    let db = sqlite.Db.open(path, .ReadOnly)?
+    defer db.close()
+    db.exec("BEGIN")?
+    let tables = db.query("SELECT name FROM sqlite_schema WHERE name IN ('session_v2', 'session_message', 'session_part')", [])?
+    if tables.len() != 3 { fail .UnsupportedSchema }
+    let scan = Scan { changed: 0, unchanged: 0, collided: [] }
+    for row in db.query(OPENCODE_SESSIONS, [.Int(OPENCODE_READER)])? {
+        let native_id = text(row[0])?
+        let cursor = text(row[3])?
+        if s.checkpoint(source_id, native_id)? == .Some(cursor.clone()) {
+            scan.unchanged += 1
+            continue
+        }
+        let session = store.Session {
+            source_id: source_id.clone(),
+            native_id: native_id.clone(),
+            workspace: text(row[1])?,
+            parent_native_id: parent(row[2])?,
+            origin: match row[2] { .Null => .Root, .Text(id) => if id.is_empty() { .Unknown } else { .Child }, _ => .Unknown },
+        }
+        let messages: Vec<store.Message> = []
+        db.each(OPENCODE_MESSAGES, [.Text(native_id.clone())]) { move m =>
+            messages.push(opencode_message(m, session.origin)?)
+        }?
+        let collided = false
+        s.replace_session(session, messages) catch { store.Problem.Collision => { collided = true }, _ => ? }
+        if collided {
+            scan.collided.push(native_id)
+            continue
+        }
+        s.put_checkpoint(source_id, native_id, cursor)?
+        scan.changed += 1
+    }
+    scan
+}
+
+fn opencode_message(row: [sqlite.Value], session: contract.SessionOrigin) -> store.Message fails { std.json.Bad, Refusal } {
+    let kind = text(row[2])?
+    let data = text(row[4])?
+    let parts = text(row[5])?
+    let json = std.json.Cursor.new(std.bytes.of_str(data))
+    let (role, origin, body) = match kind {
+        "user" => (contract.Role.User, prompt_origin(json, session)?, json.str_or("text", "")?),
+        "assistant" => (contract.Role.Assistant, contract.MessageOrigin.Original, spoken(json, parts)?),
+        "synthetic" => (contract.Role.User, contract.MessageOrigin.Synthetic, json.str_or("text", "")?),
+        "system" => (contract.Role.System, contract.MessageOrigin.Synthetic, json.str_or("text", "")?),
+        "compaction" => (contract.Role.System, contract.MessageOrigin.Synthetic, json.str_or("summary", "")?),
+        _ => (contract.Role.System, contract.MessageOrigin.Unknown, json.str_or("text", "")?),
+    }
+    store.Message {
+        native_key: text(row[0])?,
+        ordinal: natural(row[1])?,
+        role,
+        origin,
+        body,
+        time_ms: .Some(int(row[3])?),
+        metadata: "{\"type\":${std.json.encode(kind)},\"data\":$data,\"parts\":$parts}",
+        kind: .Native,
+        partial: false,
+    }
+}
+
+/// A person types only in root sessions, and not when a schedule, a goal or another session sent the prompt.
+fn prompt_origin(json: std.json.Cursor, session: contract.SessionOrigin) -> contract.MessageOrigin fails { std.json.Bad } {
+    if session == .Unknown { return .Unknown }
+    if session == .Child { return .Synthetic }
+    if json.opt_field("metadata")? is .Some(meta) {
+        for key in ["automation", "goalID", "sessionOrigin"] {
+            if meta.opt_field(key)? is .Some(_) { return .Synthetic }
+        }
+    }
+    .Original
+}
+
+/// The text an assistant showed. Older rows keep it inline instead of in parts.
+fn spoken(json: std.json.Cursor, parts: str) -> str fails { std.json.Bad } {
+    let list = std.json.Cursor.new(std.bytes.of_str(parts))
+    if parts == "[]" {
+        let .Some(inline) = json.opt_field("content")? else { return "" }
+        list = inline
+    }
+    let out = ""
+    while list.next_elem()? is .Some(part) {
+        if part.str_or("type", "")? != "text" { continue }
+        if !out.is_empty() { out.push("\n\n") }
+        out.push(part.str_or("text", "")?)
+    }
+    out
+}
+
+fn text(v: sqlite.Value) -> str fails { Refusal } {
+    match v { .Text(s) => s.clone(), _ => fail .BadRecord }
+}
+
+fn int(v: sqlite.Value) -> i64 fails { Refusal } {
+    match v { .Int(n) => n, _ => fail .BadRecord }
+}
+
+fn natural(v: sqlite.Value) -> u64 fails { Refusal } {
+    let n = int(v)?
+    if n < 0 { fail .BadRecord }
+    n.to_u64()
+}
+
+fn parent(v: sqlite.Value) -> Option<str> fails { Refusal } {
+    match v { .Null => .None, .Text(s) => if s.is_empty() { .None } else { .Some(s.clone()) }, _ => fail .BadRecord }
+}

@@ -1,0 +1,161 @@
+namespace adapters
+
+fn change(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
+    let db = sqlite.Db.open(path, .Create)?
+    defer db.close()
+    db.exec(sql)?
+}
+
+fn scan(mut s: store.Store, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, std.json.Bad, Refusal } {
+    s.update() { mut s =>
+        s.put_source("local-1", "opencode", "laptop", .Some(path.clone()))?
+        scan_opencode(mut s, "local-1", path)?
+    }?
+}
+
+fn name<T: std.Json>(x: T) -> str { std.json.encode(x).replace("\"", "") }
+
+/// Each message as `session/session origin/role/message origin/body`.
+fn rows(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let sessions: Map<str, str> = Map.new()
+    let out: Vec<str> = []
+    s.each_record() { r =>
+        match r {
+            .Session { id, native_id, origin, .. } => { sessions.insert(id.clone(), "$native_id/${name(origin)}") }
+            .Message { session_id, role, origin, body, .. } => {
+                out.push("${sessions.lookup(session_id) ?? ""}/${name(role)}/${name(origin)}/$body")
+            }
+            _ => {}
+        }
+    }?
+    out.sort()
+    out
+}
+
+fn ids(mut s: store.Store) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let out: Vec<str> = []
+    s.each_record() { r => if r is .Message { id, .. } { out.push(id.clone()) } }?
+    out
+}
+
+fn with_source(body: |mut store.Store, str| -> () fails E) needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, std.Malformed, E } {
+    let dir = std.r#test.TempDir.with_prefix("recall-opencode")?
+    defer { dir.close() ?? () }
+    let source = dir.join("opencode.db")?
+    change(source, std.sys.Fs.read_text("fixtures/sources/opencode.sql")?)?
+    let s = store.Store.create(dir.join("index.db")?)?
+    defer s.close()
+    body(mut s, source)?
+}
+
+test "separates typed prompts from injected text" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            assert scan(mut s, source)? == Scan { changed: 2, unchanged: 0, collided: [] }
+            assert rows(mut s)? == [
+                "ses_root/root/assistant/original/Inline answer \u{fffd}",
+                "ses_root/root/assistant/original/Yes.\n\nUse SQLite.",
+                "ses_root/root/system/synthetic/Earlier work",
+                "ses_root/root/user/original/Keep the index local?",
+                "ses_root/root/user/synthetic/Injected reminder",
+                "ses_root/root/user/synthetic/Scheduled check",
+                "ses_side/root/user/original/Review the store",
+            ]
+        }?
+    }
+}
+
+test "keeps tool records and drops signatures, in a form that archives accept" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            let _ = scan(mut s, source)?
+            let checker = contract.Checker.new()
+            let out = ""
+            s.each_record() { r => out.push(checker.write(r)?) }?
+            out.push(checker.write(checker.trailer())?)
+            checker.finish()?
+            assert out.contains("\"input\":{\"path\":\"README.md\"}")
+            assert !out.contains("sig_demo")
+            assert !out.contains("cred_demo")
+        }?
+    }
+}
+
+test "a parent change in either direction changes visibility once" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            let _ = scan(mut s, source)?
+            let before = rows(mut s)?
+            let known = ids(mut s)?
+            change(source, "UPDATE session_v2 SET parent_id = 'ses_root' WHERE id = 'ses_side'")?
+            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1, collided: [] }
+            assert rows(mut s)?[6] == "ses_side/child/user/synthetic/Review the store"
+            assert ids(mut s)? == known
+            assert scan(mut s, source)? == Scan { changed: 0, unchanged: 2, collided: [] }
+            change(source, "UPDATE session_v2 SET parent_id = NULL WHERE id = 'ses_side'")?
+            assert scan(mut s, source)? == Scan { changed: 1, unchanged: 1, collided: [] }
+            assert rows(mut s)? == before
+            assert ids(mut s)? == known
+        }?
+    }
+}
+
+test "follows edits, removals and moves, and keeps deleted sessions" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            let _ = scan(mut s, source)?
+            change(source, "UPDATE session_message SET data = '{\"text\":\"Edited\"}', time_updated = 901 WHERE id = 'msg_9'")?
+            assert scan(mut s, source)?.changed == 1
+            assert rows(mut s)?[6] == "ses_side/root/user/original/Edited"
+            change(source, "UPDATE session_part SET data = '{\"type\":\"text\",\"text\":\"Use files.\"}', time_updated = 902 WHERE message_id = 'msg_4' AND ordinal = 2")?
+            assert scan(mut s, source)?.changed == 1
+            assert rows(mut s)?[1] == "ses_root/root/assistant/original/Yes.\n\nUse files."
+            change(source, "DELETE FROM session_part WHERE message_id = 'msg_4' AND ordinal = 0")?
+            assert scan(mut s, source)?.changed == 1
+            assert rows(mut s)?[1] == "ses_root/root/assistant/original/Use files."
+            change(source, "DELETE FROM session_message WHERE id = 'msg_3'")?
+            assert scan(mut s, source)?.changed == 1
+            assert rows(mut s)?.len() == 6
+            change(source, "UPDATE session_v2 SET directory = '/moved' WHERE id = 'ses_side'")?
+            assert scan(mut s, source)?.changed == 1
+            change(source, "DELETE FROM session_message WHERE session_id = 'ses_side'; DELETE FROM session_v2 WHERE id = 'ses_side'")?
+            assert scan(mut s, source)? == Scan { changed: 0, unchanged: 1, collided: [] }
+            assert rows(mut s)?.len() == 6
+        }?
+    }
+}
+
+test "an unknown parent stays unknown" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            change(source, "UPDATE session_v2 SET parent_id = '' WHERE id = 'ses_side'")?
+            let _ = scan(mut s, source)?
+            assert rows(mut s)?[6] == "ses_side/unknown/user/unknown/Review the store"
+        }?
+    }
+}
+
+test "an unreadable source changes nothing" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_source() { mut s, source =>
+            let _ = scan(mut s, source)?
+            let before = rows(mut s)?
+            change(source, "UPDATE session_message SET data = '{\"text\":7}', time_updated = 999 WHERE id = 'msg_9'; UPDATE session_v2 SET directory = '/moved' WHERE id = 'ses_root'")?
+            let refused = false
+            let _ = scan(mut s, source) catch {
+                std.json.Bad { .. } => { refused = true; Scan { changed: 0, unchanged: 0, collided: [] } },
+                _ => ?,
+            }
+            assert refused
+            assert rows(mut s)? == before
+            assert s.generation()? == 1
+            change(source, "DROP TABLE session_part")?
+            let unsupported = false
+            let _ = scan(mut s, source) catch {
+                Refusal.UnsupportedSchema => { unsupported = true; Scan { changed: 0, unchanged: 0, collided: [] } },
+                _ => ?,
+            }
+            assert unsupported
+        }?
+    }
+}
