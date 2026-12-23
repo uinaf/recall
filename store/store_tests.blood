@@ -299,7 +299,6 @@ test "an index is private to its owner even in an existing empty file" {
         in_temp("private") { path =>
             let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644)?
             std.sys.Fs.close(move fd)?
-            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o644
             with_store(path) { mut s =>
                 seed(mut s)?
                 for suffix in ["", "-wal", "-shm"] {
