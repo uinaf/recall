@@ -43,3 +43,7 @@ run = [
   "blood build --db .blood/build recall.main -o dist/recall",
   "build/smoke.sh dist/recall",
 ]
+
+[tasks.release]
+description = "Everything a release needs"
+depends = ["test", "probe", "build"]
