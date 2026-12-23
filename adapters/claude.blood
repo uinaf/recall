@@ -1,17 +1,14 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-const CLAUDE_READER: str = "claude-1"
+priv const CLAUDE_READER: str = "claude-1"
 
 /// Larger embedded files are left out of the index. A marker keeps their type and size.
-const MAX_EMBEDDED: u64 = 4096
-
-/// One transcript. A subagent's `id` starts with the session that started it.
-struct Transcript { path: str, id: str, parent: Option<str>, len: u64, modified: i64 }
+priv const MAX_EMBEDDED: u64 = 4096
 
 /// Copies every changed Claude Code session below `home` into the current update of `s`. A session
 /// that Claude Code has cleaned up stays in the index.
-pub fn scan_claude(mut s: store.Store, source_id: str, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+priv fn scan_claude(mut s: store.Store, source_id: str, home: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     let top = "${std.sys.Fs.resolve(home)?}/projects"
     let scan = Scan {}
     if !std.sys.Fs.exists(top)? { return scan }
@@ -35,13 +32,15 @@ pub fn scan_claude(mut s: store.Store, source_id: str, home: str) -> Scan needs 
     }
     let ids = chosen.keys()
     ids.sort()
-    for id in ids { if chosen.lookup(id) is .Some(file) { scan_transcript(mut s, mut scan, source_id, file)? } }
+    for id in ids { if chosen.lookup(id) is .Some(file) {
+        let _ = scan.transcript(mut s, source_id, CLAUDE_READER, file) { bytes => (try parse_transcript(bytes, source_id, file)).ok() }?
+    } }
     scan
 }
 
 /// The session and its parent for a path below `projects`. Claude Code moves a session's file to
 /// another project folder with the worktree, so the folder is not part of the ID.
-fn transcript_id(path: str) -> Option<(str, Option<str>)> {
+priv fn transcript_id(path: str) -> Option<(str, Option<str>)> {
     if !path.ends_with(".jsonl") { return .None }
     let stem = path[..path.len() - 6].clone()
     let parts = stem.split("/")
@@ -55,7 +54,7 @@ fn transcript_id(path: str) -> Option<(str, Option<str>)> {
     .Some((id, .Some(parts[1].clone())))
 }
 
-fn is_uuid(s: str) -> bool {
+priv fn is_uuid(s: str) -> bool {
     let bytes = std.bytes.of_str(s)
     if bytes.len() != 36 { return false }
     for i in 0..36 {
@@ -66,64 +65,21 @@ fn is_uuid(s: str) -> bool {
     true
 }
 
-/// The sessions that have a transcript below `home`.
-pub fn claude_sessions(home: str) -> Set<str> needs { std.sys.Fs } {
-    let out: Set<str> = Set.new()
+/// Every transcript below `home` with its session.
+priv fn claude_files(home: str) -> Vec<(str, std.sys.Stat)> needs { std.sys.Fs } {
+    let out: Vec<(str, std.sys.Stat)> = []
     let top = "$home/projects"
     for entry in std.fs_ops.walk_dir(top) ?? [] {
-        if !entry.is_dir && transcript_id(entry.path[top.len() + 1..]) is .Some((id, _)) { let _ = out.insert(id.clone()) }
+        if entry.is_dir { continue }
+        let .Some((id, _)) = transcript_id(entry.path[top.len() + 1..]) else { continue }
+        let stat = std.sys.Fs.lstat(entry.path) catch { std.sys.IoError { .. } => continue }
+        out.push((id, stat))
     }
     out
 }
 
-/// Changes whenever a transcript below `home` appears, grows, goes away or is rewritten.
-pub fn claude_fingerprint(home: str) -> str needs { std.sys.Fs } {
-    let top = "$home/projects"
-    let count: u64 = 0
-    let size: u64 = 0
-    let newest: i64 = 0
-    for entry in std.fs_ops.walk_dir(top) ?? [] {
-        if entry.is_dir || transcript_id(entry.path[top.len() + 1..]) is .None { continue }
-        let stat = std.sys.Fs.lstat(entry.path) catch { std.sys.IoError { .. } => continue }
-        count += 1
-        size += stat.len
-        if stat.modified.ns > newest { newest = stat.modified.ns }
-    }
-    "$count $size $newest"
-}
-
-fn scan_transcript(mut s: store.Store, mut scan: Scan, source_id: str, file: Transcript) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
-    let cursor = "$CLAUDE_READER ${file.len} ${file.modified} ${file.path}\n"
-    let before = s.checkpoint(source_id, file.id)? ?? ""
-    if before.starts_with(cursor) {
-        scan.unchanged += 1
-        return
-    }
-    let .Some(bytes) = read_whole(file.path) else {
-        scan.gap(file.id, .Unreadable)
-        return
-    }
-    let parsed = parse_transcript(bytes, source_id, file) catch {
-        std.json.Bad { .. } => .None,
-        Refusal.BadRecord => .None,
-        Refusal.UnsupportedSchema => .None,
-        Refusal.Unreadable => .None,
-    }
-    let .Some((session, messages)) = parsed else {
-        scan.gap(file.id, .Malformed)
-        return
-    }
-    let held = if before.starts_with("$CLAUDE_READER ") { last_part(before, "\n") } else { "0" }
-    if messages.len() < (std.text.parse_u64(held) ?? 0) {
-        scan.gap(file.id, .Shrunk)
-        return
-    }
-    if messages.is_empty() { return }
-    scan.commit(mut s, session, messages, "$cursor${messages.len()}")?
-}
-
-/// The session in `src`. A last line without its line feed is still being written and is left out.
-fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> Option<(store.Session, Vec<store.Message>)> fails { std.json.Bad, Refusal } {
+/// The session in `src`.
+priv fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> (store.Session, Vec<store.Message>) fails { std.json.Bad, Refusal } {
     let session = store.Session {
         source_id: source_id.clone(), native_id: file.id.clone(), workspace: "", parent_native_id: file.parent.clone(),
         origin: if file.id.contains("agent-") { .Child } else { .Root },
@@ -132,15 +88,8 @@ fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> Option<(stor
     let messages: Vec<store.Message> = []
     let at: u64 = 0
     let line: u64 = 0
-    while at < src.len() {
-        let end = std.bytes.find_byte(src, at, src.len(), 10)
-        if end == src.len() { break }
-        let json = std.json.Cursor.new(src[at..end])
-        at = end + 1
+    while next_line(src, mut at)? is .Some(json) {
         line += 1
-        let whole = json
-        whole.skip_value()?
-        if !whole.at_end() { fail .BadRecord }
         let kind = json.str_or("type", "")?
         if kind != "user" && kind != "assistant" { continue }
         let key = json.str_or("uuid", "")?
@@ -157,11 +106,11 @@ fn parse_transcript(src: [u8], source_id: str, file: Transcript) -> Option<(stor
             metadata: "{$place\"parts\":[$parts]}", kind: .Native, partial: false,
         })
     }
-    .Some((session, messages))
+    (session, messages)
 }
 
 /// The role, author and text of one line, with everything that is not text as JSON.
-fn turn(json: std.json.Cursor, kind: str, session: contract.SessionOrigin) -> Option<(contract.Role, contract.MessageOrigin, str, str)> fails { std.json.Bad, Refusal } {
+priv fn turn(json: std.json.Cursor, kind: str, session: contract.SessionOrigin) -> Option<(contract.Role, contract.MessageOrigin, str, str)> fails { std.json.Bad, Refusal } {
     let body = ""
     let parts = ""
     let tool = false
@@ -196,7 +145,7 @@ fn turn(json: std.json.Cursor, kind: str, session: contract.SessionOrigin) -> Op
 }
 
 /// Text that Claude Code writes in the user's name.
-const INJECTED: [str; 12] = [
+priv const INJECTED: [str; 12] = [
     "<task-notification>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>",
     "<bash-stdout>", "<bash-stderr>", "<ci-monitor-event>", "<system-update>", "<conversation-checkpoint>",
     "[Request interrupted", "This session is being continued from a previous conversation",
@@ -204,7 +153,7 @@ const INJECTED: [str; 12] = [
 
 /// Who wrote the user text `typed`. OpenCode can run a model through Claude Code, and then it keeps
 /// the prompt in its own history. A bare SDK call does not say whether a person typed it.
-fn author(json: std.json.Cursor, typed: str) -> contract.MessageOrigin fails { std.json.Bad } {
+priv fn author(json: std.json.Cursor, typed: str) -> contract.MessageOrigin fails { std.json.Bad } {
     if json.bool_or("isMeta", false)? || json.bool_or("isCompactSummary", false)? || typed.is_empty() { return .Synthetic }
     for start in INJECTED { if typed.starts_with(start) { return .Synthetic } }
     let source = json.str_or("promptSource", "")?
@@ -218,7 +167,7 @@ fn author(json: std.json.Cursor, typed: str) -> contract.MessageOrigin fails { s
 }
 
 /// Apps put reminders in front of what the user typed.
-fn without_reminders(body: str) -> str {
+priv fn without_reminders(body: str) -> str {
     let rest = body.trim_start().clone()
     while rest.starts_with("<system-reminder>") {
         let cut = std.text.split_once(rest, "</system-reminder>") catch { std.NotFound { .. } => return "" }
@@ -228,7 +177,7 @@ fn without_reminders(body: str) -> str {
 }
 
 /// `part` as JSON, without signatures and large embedded files. Empty when nothing is left.
-fn part_json(part: std.json.Cursor, name: str) -> str fails { std.json.Bad, Refusal } {
+priv fn part_json(part: std.json.Cursor, name: str) -> str fails { std.json.Bad, Refusal } {
     let raw = part.raw()?
     match name {
         "thinking" => {

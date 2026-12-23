@@ -102,7 +102,7 @@ pub fn Store.lookup<T>(mut s: Store, body: |mut Store| -> T from { body } fails 
 /// The number of committed updates.
 pub fn Store.generation(mut s: Store) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } { committed(mut s.db)? }
 
-fn committed(mut db: sqlite.Db) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn committed(mut db: sqlite.Db) -> i64 needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let rows = db.query("SELECT generation FROM state", [])?
     if rows.len() != 1 { fail .Corrupt }
     int(rows[0][0])?

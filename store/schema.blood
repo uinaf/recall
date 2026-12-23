@@ -1,9 +1,9 @@
 namespace store
 
-const APPLICATION_ID: i64 = 0x7265636c
+priv const APPLICATION_ID: i64 = 0x7265636c
 
 /// Entry `n` upgrades a database from schema version `n` to `n + 1`. Released entries never change.
-const MIGRATIONS: [str; 1] = ["""
+priv const MIGRATIONS: [str; 1] = ["""
 CREATE TABLE state(only INTEGER PRIMARY KEY CHECK (only = 1), generation INTEGER NOT NULL) STRICT;
 INSERT INTO state VALUES (1, 0);
 CREATE TABLE sources(
@@ -37,13 +37,13 @@ CREATE TABLE checkpoints(
 ) STRICT, WITHOUT ROWID;
 """]
 
-fn pragma(mut db: sqlite.Db, name: str) -> i64 needs { sqlite.Native } fails { sqlite.Error } {
+priv fn pragma(mut db: sqlite.Db, name: str) -> i64 needs { sqlite.Native } fails { sqlite.Error } {
     let rows = db.query("PRAGMA $name", [])?
     if rows.len() == 1 && rows[0][0] is .Int(n) { n } else { 0 }
 }
 
 /// Brings `db` to the newest schema, or fails without changing it.
-fn migrate(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn migrate(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let newest = MIGRATIONS.len().to_i64()
     if pragma(mut db, "user_version")? == newest && pragma(mut db, "application_id")? == APPLICATION_ID { return }
     db.transaction() { mut db =>

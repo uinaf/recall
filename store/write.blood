@@ -1,24 +1,24 @@
 namespace store
 
-const UNIQUE: i32 = 2067
-const PRIMARY_KEY: i32 = 1555
+priv const UNIQUE: i32 = 2067
+priv const PRIMARY_KEY: i32 = 1555
 
-fn wire<T: std.Json>(x: T) -> sqlite.Value { .Text(std.json.encode(x).replace("\"", "")) }
+priv fn wire<T: std.Json>(x: T) -> sqlite.Value { .Text(std.json.encode(x).replace("\"", "")) }
 
-fn optional(x: Option<str>) -> sqlite.Value {
+priv fn optional(x: Option<str>) -> sqlite.Value {
     match x { .Some(s) => .Text(s.clone()), .None => .Null }
 }
 
-fn moment(x: Option<i64>) -> sqlite.Value {
+priv fn moment(x: Option<i64>) -> sqlite.Value {
     match x { .Some(n) => .Int(n), .None => .Null }
 }
 
-fn position(n: u64) -> sqlite.Value fails { Problem } {
+priv fn position(n: u64) -> sqlite.Value fails { Problem } {
     if n > contract.MAX_COUNT { fail .Corrupt }
     .Int(n.to_i64())
 }
 
-fn write(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn write(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let done = try { let _ = db.query(sql, params)? }
     if done is .Err(e) {
         if e.code == UNIQUE || e.code == PRIMARY_KEY { fail .Collision }
@@ -61,7 +61,7 @@ pub fn Store.append_session(mut s: Store, session: Session, messages: [Message])
     s.write_session(session, messages, false)?
 }
 
-fn Store.write_session(mut s: Store, session: Session, messages: [Message], whole: bool) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn Store.write_session(mut s: Store, session: Session, messages: [Message], whole: bool) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     s.db.exec("SAVEPOINT session")?
     errdefer { let _ = try s.db.exec("ROLLBACK TO session; RELEASE session") }
     let session_id = session.id()
@@ -101,7 +101,7 @@ ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, parent_id = exclud
     s.db.exec("RELEASE session")?
 }
 
-fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let rows = s.db.query("""
 SELECT 1 FROM messages JOIN provenance ON message_id = id
 WHERE id = ? AND session_id = ? AND ordinal = ? AND role = ? AND origin = ? AND body = ? AND time_ms IS ?
@@ -114,13 +114,13 @@ WHERE id = ? AND session_id = ? AND ordinal = ? AND role = ? AND origin = ? AND 
     !rows.is_empty()
 }
 
-fn Store.put_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn Store.put_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     s.insert_message(session_id, id, m)?
     write(mut s.db, "DELETE FROM provenance WHERE message_id = ?", [.Text(id.clone())])?
     s.insert_provenance(id, m.native_key, m.kind, m.partial)?
 }
 
-fn Store.insert_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn Store.insert_message(mut s: Store, session_id: str, id: str, m: Message) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let owner = s.db.query("SELECT 1 FROM messages WHERE id = ? AND session_id != ?", [.Text(id.clone()), .Text(session_id.clone())])?
     if !owner.is_empty() { fail .Collision }
     write(mut s.db, """
@@ -133,7 +133,7 @@ ON CONFLICT(id) DO UPDATE SET ordinal = excluded.ordinal, role = excluded.role, 
     ])?
 }
 
-fn Store.insert_provenance(mut s: Store, message_id: str, native_key: str, kind: contract.ProvenanceKind, partial: bool) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+priv fn Store.insert_provenance(mut s: Store, message_id: str, native_key: str, kind: contract.ProvenanceKind, partial: bool) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     write(mut s.db, "INSERT INTO provenance(message_id, native_key, kind, partial) VALUES (?, ?, ?, ?)", [
         .Text(message_id.clone()), .Text(native_key.clone()), wire(kind), .Int(if partial { 1 } else { 0 }),
     ])?

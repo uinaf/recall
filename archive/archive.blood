@@ -20,10 +20,10 @@ pub enum Refusal {
 @derive(std.Eq, std.Show)
 pub struct Receipt { pub path: str, pub counts: contract.Counts, pub sha256: str }
 
-const PENDING: str = "pending.jsonl"
-const KEEP: u64 = 2
-const BUFFER: u64 = 1048576
-const MAX_LINE: u64 = 1073741824
+priv const PENDING: str = "pending.jsonl"
+priv const KEEP: u64 = 2
+priv const BUFFER: u64 = 1048576
+priv const MAX_LINE: u64 = 1073741824
 
 /// Adds a checked archive of everything in the index to `dir`, then removes all but the newest two.
 pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
@@ -52,13 +52,13 @@ pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, st
     receipt
 }
 
-fn whole(mut s: store.Store) needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
+priv fn whole(mut s: store.Store) needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
     let sources = s.sources()?
     if sources.is_empty() { fail .Incomplete }
     for source in sources { if !source.complete() { fail .Incomplete } }
 }
 
-fn write(mut s: store.Store, path: str) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError } {
+priv fn write(mut s: store.Store, path: str) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError } {
     let fd = private_file(path, .ReadWriteCreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
     let checker = contract.Checker.new()
@@ -80,7 +80,7 @@ pub fn verify(path: str) -> Receipt needs { std.sys.Fs } fails { std.sys.IoError
     scan(path) { _ => }?
 }
 
-fn scan(path: str, visit: |contract.Record| -> () fails E) -> Receipt needs { std.sys.Fs } fails { std.sys.IoError, contract.ArchiveError, Refusal, E } {
+priv fn scan(path: str, visit: |contract.Record| -> () fails E) -> Receipt needs { std.sys.Fs } fails { std.sys.IoError, contract.ArchiveError, Refusal, E } {
     let out = Receipt { path: path.clone(), counts: contract.Counts { source: 0, session: 0, message: 0, provenance: 0 }, sha256: "" }
     each_line(path) { r =>
         if r is .Trailer { counts, sha256 } {
@@ -111,7 +111,7 @@ pub fn restore(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, 
 }
 
 /// Everything except the generation, which belongs to the index that wrote it.
-fn content(mut hash: std.crypto.Sha256, r: contract.Record) {
+priv fn content(mut hash: std.crypto.Sha256, r: contract.Record) {
     match r {
         .Header { .. } | .Trailer { .. } => {}
         _ => {
@@ -121,7 +121,7 @@ fn content(mut hash: std.crypto.Sha256, r: contract.Record) {
     }
 }
 
-fn each_line(path: str, visit: |contract.Record| -> () fails E) needs { std.sys.Fs } fails { std.sys.IoError, contract.ArchiveError, Refusal, E } {
+priv fn each_line(path: str, visit: |contract.Record| -> () fails E) needs { std.sys.Fs } fails { std.sys.IoError, contract.ArchiveError, Refusal, E } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     let input = std.io.FdLineReader.new(move fd, path, std.io.Options { max_line_bytes: MAX_LINE, buffer_bytes: BUFFER })
     defer input.close_quiet()
@@ -137,24 +137,24 @@ fn each_line(path: str, visit: |contract.Record| -> () fails E) needs { std.sys.
     checker.finish()?
 }
 
-fn private_file(path: str, how: std.sys.OpenHow) -> std.os.Fd from {} needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn private_file(path: str, how: std.sys.OpenHow) -> std.os.Fd from {} needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600)?
 }
 
-fn sync_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn sync_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(dir, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.sync(fd, .Stable)?
 }
 
-fn name(dir: str, number: u64) -> str {
+priv fn name(dir: str, number: u64) -> str {
     let digits = "$number"
     while digits.len() < 6 { digits = "0$digits" }
     "$dir/recall-$digits.jsonl"
 }
 
 /// The numbers of the archives in `dir`, lowest first.
-fn generations(dir: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn generations(dir: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<u64> = []
     for entry in std.sys.Fs.list(dir)? {
         if entry.kind != .File || !entry.name.starts_with("recall-") || !entry.name.ends_with(".jsonl") { continue }

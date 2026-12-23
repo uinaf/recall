@@ -6,10 +6,10 @@ fn change(path: str, sql: str) needs { sqlite.Native } fails { sqlite.Error } {
     db.exec(sql)?
 }
 
-fn scan(mut s: store.Store, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
+fn scan(mut s: store.Store, path: str) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
     s.update() { mut s =>
         s.put_source("local-1", "opencode", "laptop", .Some(path.clone()))?
-        scan_opencode(mut s, "local-1", path)?
+        Provider.OpenCode.scan(mut s, "local-1", path, Options {})?
     }?
 }
 

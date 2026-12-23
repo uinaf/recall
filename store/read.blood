@@ -1,28 +1,28 @@
 namespace store
 
-fn text(v: sqlite.Value) -> str fails { Problem } {
+priv fn text(v: sqlite.Value) -> str fails { Problem } {
     match v { .Text(s) => s.clone(), _ => fail .Corrupt }
 }
 
-fn int(v: sqlite.Value) -> i64 fails { Problem } {
+priv fn int(v: sqlite.Value) -> i64 fails { Problem } {
     match v { .Int(n) => n, _ => fail .Corrupt }
 }
 
-fn natural(v: sqlite.Value) -> u64 fails { Problem } {
+priv fn natural(v: sqlite.Value) -> u64 fails { Problem } {
     let n = int(v)?
     if n < 0 { fail .Corrupt }
     n.to_u64()
 }
 
-fn maybe_text(v: sqlite.Value) -> Option<str> fails { Problem } {
+priv fn maybe_text(v: sqlite.Value) -> Option<str> fails { Problem } {
     match v { .Null => .None, .Text(s) => .Some(s.clone()), _ => fail .Corrupt }
 }
 
-fn maybe_int(v: sqlite.Value) -> Option<i64> fails { Problem } {
+priv fn maybe_int(v: sqlite.Value) -> Option<i64> fails { Problem } {
     match v { .Null => .None, .Int(n) => .Some(n), _ => fail .Corrupt }
 }
 
-fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
+priv fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
     let quoted = std.json.encode(text(v)?)
     std.json.decode<T>(quoted) catch { std.json.Bad { .. } => fail .Corrupt }
 }

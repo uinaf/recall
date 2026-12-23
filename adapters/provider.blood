@@ -1,0 +1,77 @@
+namespace adapters
+
+/// An agent whose history recall can read. Its root is the absolute path of the OpenCode database,
+/// or of the Codex or Claude Code home.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Provider { OpenCode, Codex, ClaudeCode }
+
+priv const PROVIDERS: [Provider; 3] = [.OpenCode, .Codex, .ClaudeCode]
+
+/// What to read. An agent ignores the options that it has no use for.
+@derive(std.Eq, std.Show)
+pub struct Options {
+    /// Read Codex threads without a rollout from Codex's own database. It keeps only messages.
+    pub recover: bool = false
+    /// Absolute Codex files or folders to leave out, in any spelling.
+    pub exclude: Vec<str> = []
+}
+
+/// The name that sources and replies use.
+pub fn Provider.name(p: Provider) -> str {
+    match p { .OpenCode => "opencode", .Codex => "codex", .ClaudeCode => "claude_code" }
+}
+
+pub fn Provider.from_name(name: str) -> Option<Provider> {
+    for p in PROVIDERS { if p.name() == name { return .Some(p) } }
+    .None
+}
+
+/// Copies every session that changed below `root` into the current update of `s`. A session that
+/// is gone from `root` stays in the index.
+pub fn Provider.scan(p: Provider, mut s: store.Store, source_id: str, root: str, options: Options) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+    match p {
+        .OpenCode => scan_opencode(mut s, source_id, root)?,
+        .Codex => scan_codex(mut s, source_id, root, options)?,
+        .ClaudeCode => scan_claude(mut s, source_id, root)?,
+    }
+}
+
+/// The native IDs of the sessions below `root`, or none when it cannot be read.
+pub fn Provider.sessions(p: Provider, root: str) -> Set<str> needs { sqlite.Native, std.sys.Fs } {
+    let files = match p {
+        .OpenCode => return opencode_sessions(root),
+        .Codex => codex_files(root),
+        .ClaudeCode => claude_files(root),
+    }
+    let out: Set<str> = Set.new()
+    for (id, _) in files { let _ = out.insert(id.clone()) }
+    out
+}
+
+/// Changes whenever a session below `root` appears, grows, moves away or is rewritten.
+pub fn Provider.fingerprint(p: Provider, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let databases: Vec<str> = match p {
+        .OpenCode => [root.clone()],
+        .Codex => ["$root/state_5.sqlite", "$root/thread_history_1.sqlite"],
+        .ClaudeCode => [],
+    }
+    let files = match p { .OpenCode => [], .Codex => codex_files(root), .ClaudeCode => claude_files(root) }
+    let out = ""
+    for path in databases {
+        for one in [path.clone(), "$path-wal"] {
+            if std.sys.Fs.exists(one)? {
+                let stat = std.sys.Fs.stat(one)?
+                out.push("${stat.len} ${stat.modified.ns}")
+            }
+            out.push(";")
+        }
+    }
+    let size: u64 = 0
+    let newest: i64 = 0
+    for (_, stat) in files {
+        size += stat.len
+        if stat.modified.ns > newest { newest = stat.modified.ns }
+    }
+    "$out${files.len()} $size $newest"
+}

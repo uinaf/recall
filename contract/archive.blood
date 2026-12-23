@@ -78,35 +78,35 @@ pub fn Checker.finish(c: Checker) fails { ArchiveError } {
     if c.rank != TRAILER { fail c.refuse(.Truncated) }
 }
 
-const HEADER: u64 = 1
-const SOURCE: u64 = 2
-const SESSION: u64 = 3
-const MESSAGE: u64 = 4
-const PROVENANCE: u64 = 5
-const TRAILER: u64 = 6
+priv const HEADER: u64 = 1
+priv const SOURCE: u64 = 2
+priv const SESSION: u64 = 3
+priv const MESSAGE: u64 = 4
+priv const PROVENANCE: u64 = 5
+priv const TRAILER: u64 = 6
 
 @derive(std.Eq, std.Ord)
-struct Key { first: str, second: u64, third: str }
+priv struct Key { first: str, second: u64, third: str }
 
-fn key(first: str, second: u64, third: str) -> Key { Key { first: first.clone(), second, third: third.clone() } }
+priv fn key(first: str, second: u64, third: str) -> Key { Key { first: first.clone(), second, third: third.clone() } }
 
-fn Checker.refuse(c: Checker, reason: Reason) -> ArchiveError { ArchiveError { line: c.line + 1, reason } }
+priv fn Checker.refuse(c: Checker, reason: Reason) -> ArchiveError { ArchiveError { line: c.line + 1, reason } }
 
-fn Checker.digest(c: Checker) -> str {
+priv fn Checker.digest(c: Checker) -> str {
     let hash = c.hash
     let hex = ""
     std.enc.push_hex_in(mut hex, hash.finish(), 32, .Lower)
     hex
 }
 
-fn declares_other_version(text: str) -> bool {
+priv fn declares_other_version(text: str) -> bool {
     let header = std.json.Cursor.new(std.bytes.of_str(text))
     let kind = header.str_or("type", "") ?? ""
     let version = header.u64_or("v", 0) ?? 0
     kind == "header" && version != 0 && version != VERSION.to_u64()
 }
 
-fn Checker.enter(mut c: Checker, rank: u64, at: Key) fails { ArchiveError } {
+priv fn Checker.enter(mut c: Checker, rank: u64, at: Key) fails { ArchiveError } {
     if rank < c.rank || c.rank == TRAILER || (c.rank == 0) != (rank == HEADER) { fail c.refuse(.OutOfOrder) }
     if rank == c.rank {
         match at.cmp(c.last) {
@@ -119,7 +119,7 @@ fn Checker.enter(mut c: Checker, rank: u64, at: Key) fails { ArchiveError } {
     c.last = at.clone()
 }
 
-fn Checker.accept(mut c: Checker, record: Record, text: str) fails { ArchiveError } {
+priv fn Checker.accept(mut c: Checker, record: Record, text: str) fails { ArchiveError } {
     match record {
         .Header { v, sources, .. } => {
             if v != VERSION { fail c.refuse(.UnsupportedVersion) }

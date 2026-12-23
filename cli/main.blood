@@ -1,8 +1,8 @@
 namespace recall
 
-const VERSION: str = "0.0.0"
+priv const VERSION: str = "0.0.0"
 
-const USAGE: str = """
+priv const USAGE: str = """
 usage: recall search --workspace DIR [--all] < keywords
        recall read ID --workspace DIR [--reply] [--all]
        recall doctor
@@ -24,7 +24,7 @@ a new index in DIR, which RECALL_HOME then selects. Replies are JSON on standard
 @derive(std.Eq, std.Show)
 pub struct Failed { pub code: contract.Code, pub next: Option<str> = .None }
 
-fn version_line(sqlite_version: str) -> str {
+priv fn version_line(sqlite_version: str) -> str {
     "recall $VERSION (sqlite $sqlite_version)\n"
 }
 
@@ -50,7 +50,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Rand
     status
 }
 
-fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Failed } {
+priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Failed } {
     if args.is_empty() { fail Failed { code: .InvalidInput } }
     if args[0] == "index" {
         let recover = args.len() == 2 && args[1] == "--recover"
@@ -79,9 +79,9 @@ fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env,
 }
 
 @derive(std.Eq, std.Show)
-struct Request { id: Option<str> = .None, workspace: Option<str> = .None, all: bool = false, reply: bool = false }
+priv struct Request { id: Option<str> = .None, workspace: Option<str> = .None, all: bool = false, reply: bool = false }
 
-fn parse(args: [str]) -> Request fails { Failed } {
+priv fn parse(args: [str]) -> Request fails { Failed } {
     let out = Request {}
     let i: u64 = 0
     while i < args.len() {
@@ -101,7 +101,7 @@ fn parse(args: [str]) -> Request fails { Failed } {
 }
 
 /// Agents record the folder as they saw it, so both the given and the resolved path count.
-fn scope_of(request: Request) -> query.Scope needs { std.sys.Fs } fails { Failed } {
+priv fn scope_of(request: Request) -> query.Scope needs { std.sys.Fs } fails { Failed } {
     let .Some(given) = request.workspace else { fail Failed { code: .InvalidInput } }
     let path = given.clone()
     while path.len() > 1 && path.ends_with("/") { path = path[..path.len() - 1].clone() }
@@ -115,9 +115,9 @@ fn scope_of(request: Request) -> query.Scope needs { std.sys.Fs } fails { Failed
     query.Scope { workspaces: (path, resolved), all: request.all }
 }
 
-const MAX_INPUT: u64 = 4096
+priv const MAX_INPUT: u64 = 4096
 
-fn keywords() -> str needs { std.sys.Stdio } fails { Failed } {
+priv fn keywords() -> str needs { std.sys.Stdio } fails { Failed } {
     if std.sys.Stdio.is_tty(0) { fail Failed { code: .InvalidInput } }
     let input = std.bytes.Bytes.with_capacity(MAX_INPUT)
     loop {
@@ -130,36 +130,36 @@ fn keywords() -> str needs { std.sys.Stdio } fails { Failed } {
     std.text.from_utf8_slice(input) catch { std.Malformed { .. } => fail Failed { code: .InvalidInput } }
 }
 
-fn data_dir() -> str needs { std.sys.Env } fails { Failed } {
+priv fn data_dir() -> str needs { std.sys.Env } fails { Failed } {
     if std.sys.Env.var("RECALL_HOME") is .Some(dir) && dir.starts_with("/") { return dir }
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && dir.starts_with("/") { return "$dir/recall" }
     "${home()?}/.local/share/recall"
 }
 
-fn home() -> str needs { std.sys.Env } fails { Failed } {
+priv fn home() -> str needs { std.sys.Env } fails { Failed } {
     if std.sys.Env.var("HOME") is .Some(dir) && dir.starts_with("/") { return dir }
     fail Failed { code: .Internal }
 }
 
-fn set_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+priv fn set_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var(name) is .Some(dir) && dir.starts_with("/") { return dir }
     fallback.clone()
 }
 
 /// Where each agent keeps its history by default.
-fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails { Failed } {
+priv fn places(recover: bool) -> Vec<index.Wanted> needs { std.sys.Env } fails { Failed } {
     let base = home()?
     let data = set_or("XDG_DATA_HOME", "$base/.local/share")
     let codex = set_or("CODEX_HOME", "$base/.codex")
     [
         index.Wanted { provider: .OpenCode, root: "$data/opencode/opencode.db" },
-        index.Wanted { provider: .Codex, root: codex, recover },
+        index.Wanted { provider: .Codex, root: codex, options: adapters.Options { recover } },
         index.Wanted { provider: .ClaudeCode, root: set_or("CLAUDE_CONFIG_DIR", "$base/.claude") },
     ]
 }
 
 /// Updates the index and reports its state the way `doctor` does.
-fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Failed } {
+priv fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Failed } {
     let dir = data_dir()?
     let from = places(recover)?
     let why = ""
@@ -185,16 +185,16 @@ fn build(recover: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Env
     doctor()?
 }
 
-fn archived(r: archive.Receipt) -> str {
+priv fn archived(r: archive.Receipt) -> str {
     std.json.encode(contract.ArchiveReply { path: r.path.clone(), sha256: r.sha256.clone(), counts: r.counts })
 }
 
-fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
     if path.is_empty() || path.starts_with("-") { fail Failed { code: .InvalidInput } }
     std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => fail Failed { code: .InvalidInput } }
 }
 
-fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
+priv fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
     let (code, text): (contract.Code, str) = match why {
         .Incomplete => (.IncompleteIndex, "a source has gaps or was never read"),
         .Busy => (.Internal, "another export is running"),
@@ -206,12 +206,12 @@ fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
     Failed { code }
 }
 
-fn blocked(kind: std.sys.IoKind, path: str) -> Failed needs { std.sys.Stdio } {
+priv fn blocked(kind: std.sys.IoKind, path: str) -> Failed needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("$path: $kind")
     Failed { code: if kind == .NotFound { .InvalidInput } else { .Internal } }
 }
 
-fn export(given: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn export(given: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let dir = absolute(given)?
     let s = open_index()?
     defer s.close()
@@ -230,7 +230,7 @@ fn export(given: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs, std
     archived(done)
 }
 
-fn verify(given: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn verify(given: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let done = archive.verify(absolute(given)?) catch {
         archive.Refusal.Incomplete => fail refused(.Incomplete),
         archive.Refusal.Busy => fail refused(.Busy),
@@ -246,7 +246,7 @@ fn verify(given: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Failed 
     archived(done)
 }
 
-fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let path = absolute(given)?
     let dir = absolute(to)?
     let done = refill(path, dir) catch {
@@ -266,7 +266,7 @@ fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Fs, std.sy
     archived(done)
 }
 
-fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal } {
+priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal } {
     if !std.sys.Fs.exists(path)? { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
     let s = store.Store.create("$dir/index.db")?
@@ -274,9 +274,9 @@ fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys
     archive.restore(mut s, path)?
 }
 
-fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }
+priv fn incomplete() -> Failed { Failed { code: .IncompleteIndex, next: .Some("recall doctor") } }
 
-fn open_index() -> store.Store needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+priv fn open_index() -> store.Store needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     store.Store.open("${data_dir()?}/index.db") catch {
         std.sys.IoError { .. } => fail Failed { code: .Internal },
         _ => fail incomplete(),
@@ -284,17 +284,16 @@ fn open_index() -> store.Store needs { sqlite.Native, std.sys.Env, std.sys.Fs } 
 }
 
 /// Refuses an index with a source that was never read. Otherwise, the time to report with the results.
-fn snapshot(mut s: store.Store) -> Option<str> needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
-    let known = index.knows(mut s, places(false)?) catch { _ => fail incomplete() }
-    if !known { fail incomplete() }
-    match index.freshness(mut s) catch { _ => fail incomplete() } {
+priv fn snapshot(mut s: store.Store) -> Option<str> needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+    let from = places(false)?
+    match index.freshness(mut s, from) catch { _ => fail incomplete() } {
         .Current => .None,
         .Stale(ms) => .Some(query.date(ms)),
         .Incomplete => fail incomplete(),
     }
 }
 
-fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+priv fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     let s = open_index()?
     defer s.close()
     let at = snapshot(mut s)?
@@ -305,7 +304,7 @@ fn search(within: query.Scope, keywords: str) -> str needs { sqlite.Native, std.
     std.json.encode(contract.SearchReply { results, snapshot: at })
 }
 
-fn read(within: query.Scope, id: str, reply: bool) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+priv fn read(within: query.Scope, id: str, reply: bool) -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     let s = open_index()?
     defer s.close()
     let out = contract.ReadReply { id: id.clone(), snapshot: snapshot(mut s)? }
@@ -324,7 +323,7 @@ fn read(within: query.Scope, id: str, reply: bool) -> str needs { sqlite.Native,
     std.json.encode(out)
 }
 
-fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
+priv fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     let out = contract.DoctorReply {
         index: .Missing, sources: [], uncovered: index.uncovered(home()?) ?? [], next: .Some("recall index"),
     }
@@ -340,15 +339,14 @@ fn doctor() -> str needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Fail
     defer s.close()
     let from = places(false)?
     try {
-        out.index = match index.freshness(mut s)? { .Current => .Current, .Stale(_) => .Stale, .Incomplete => .Incomplete }
-        if !index.knows(mut s, from)? { out.index = .Incomplete }
+        out.index = match index.freshness(mut s, from)? { .Current => .Current, .Stale(_) => .Stale, .Incomplete => .Incomplete }
         for source in s.sources()? { out.sources.push(status(source)?) }
     } catch { _ => fail Failed { code: .Internal } }
     if out.index == .Current { out.next = .None }
     std.json.encode(out)
 }
 
-fn status(source: store.Source) -> contract.SourceStatus fails { std.json.Bad } {
+priv fn status(source: store.Source) -> contract.SourceStatus fails { std.json.Bad } {
     let gaps = std.json.decode<Vec<contract.SourceGap>>(source.gaps)?
     let count = gaps.len()
     if count > contract.MAX_GAPS { gaps.truncate(contract.MAX_GAPS) }

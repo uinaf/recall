@@ -5,33 +5,33 @@ namespace probe
 @derive(std.Show)
 pub struct Failed { pub what: str }
 
-fn expect(ok: bool, what: str) fails { Failed } {
+priv fn expect(ok: bool, what: str) fails { Failed } {
     if !ok { fail Failed { what: what.clone() } }
 }
 
-fn show_ids(ids: [i64]) -> str {
+priv fn show_ids(ids: [i64]) -> str {
     let out = ""
     for id in ids { out.push(" $id") }
     out
 }
 
-fn expect_ids(mut db: sqlite.Db, query: str, want: [i64]) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+priv fn expect_ids(mut db: sqlite.Db, query: str, want: [i64]) needs { sqlite.Native } fails { sqlite.Error, Failed } {
     let got = matches(mut db, query)?
     expect(got == want, "$query matched ${show_ids(got)}, want ${show_ids(want)}")?
 }
 
-const SCHEMA: str = """
+priv const SCHEMA: str = """
 CREATE TABLE message(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
 CREATE VIRTUAL TABLE message_fts USING fts5(body, content='message', content_rowid='id', tokenize='porter unicode61');
 CREATE TRIGGER message_ai AFTER INSERT ON message BEGIN
   INSERT INTO message_fts(rowid, body) VALUES (new.id, new.body);
 END;
 """
-const MATCH: str = "SELECT rowid FROM message_fts WHERE message_fts MATCH ? ORDER BY rank, rowid DESC"
-const SIGKILL: i32 = 9
-const UNCOMMITTED_ROWS: i64 = 20000
+priv const MATCH: str = "SELECT rowid FROM message_fts WHERE message_fts MATCH ? ORDER BY rank, rowid DESC"
+priv const SIGKILL: i32 = 9
+priv const UNCOMMITTED_ROWS: i64 = 20000
 
-fn corpus() -> Vec<str> {
+priv fn corpus() -> Vec<str> {
     [
         "Keep the index local?",
         "Index the index, then keep indexing the local index.",
@@ -45,7 +45,7 @@ fn corpus() -> Vec<str> {
     ]
 }
 
-fn matches(mut db: sqlite.Db, query: str) -> Vec<i64> needs { sqlite.Native } fails { sqlite.Error } {
+priv fn matches(mut db: sqlite.Db, query: str) -> Vec<i64> needs { sqlite.Native } fails { sqlite.Error } {
     let ids: Vec<i64> = []
     for row in db.query(MATCH, [.Text(query.clone())])? {
         if row[0] is .Int(id) { ids.push(id) }
@@ -53,7 +53,7 @@ fn matches(mut db: sqlite.Db, query: str) -> Vec<i64> needs { sqlite.Native } fa
     ids
 }
 
-fn check(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+priv fn check(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Failed } {
     expect_ids(mut db, "\"index local\"", [1])?
     expect_ids(mut db, "indexes", [2, 1, 4])?
     expect_ids(mut db, "calisma OR backup", [4])?
@@ -64,7 +64,7 @@ fn check(mut db: sqlite.Db) needs { sqlite.Native } fails { sqlite.Error, Failed
     expect(db.query("PRAGMA integrity_check", [])? == [[.Text("ok")]], "integrity check")?
 }
 
-fn seed(path: str, journal: str) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+priv fn seed(path: str, journal: str) needs { sqlite.Native } fails { sqlite.Error, Failed } {
     let db = sqlite.Db.open(path, .Create)?
     defer db.close()
     expect(db.query("PRAGMA journal_mode = $journal", [])? == [[.Text(journal.clone())]], "journal mode")?
@@ -75,7 +75,7 @@ fn seed(path: str, journal: str) needs { sqlite.Native } fails { sqlite.Error, F
     check(mut db)?
 }
 
-fn write_and_die(path: str) needs { sqlite.Native, std.sys.Process } fails { sqlite.Error, std.os.Errno } {
+priv fn write_and_die(path: str) needs { sqlite.Native, std.sys.Process } fails { sqlite.Error, std.os.Errno } {
     let db = sqlite.Db.open(path, .ReadWrite)?
     defer db.close()
     db.exec("PRAGMA cache_size = 5; BEGIN IMMEDIATE")?
@@ -85,7 +85,7 @@ fn write_and_die(path: str) needs { sqlite.Native, std.sys.Process } fails { sql
     std.sys.Process.kill(std.sys.Process.pid().to_u64(), SIGKILL)?
 }
 
-fn reopen(path: str, mode: sqlite.Mode) needs { sqlite.Native } fails { sqlite.Error, Failed } {
+priv fn reopen(path: str, mode: sqlite.Mode) needs { sqlite.Native } fails { sqlite.Error, Failed } {
     let db = sqlite.Db.open(path, mode)?
     defer db.close()
     check(mut db)?
@@ -94,7 +94,7 @@ fn reopen(path: str, mode: sqlite.Mode) needs { sqlite.Native } fails { sqlite.E
     }
 }
 
-fn interrupt(path: str, journal: str, sidecar: str) needs { sqlite.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, std.sys.IoError, Failed } {
+priv fn interrupt(path: str, journal: str, sidecar: str) needs { sqlite.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, std.sys.IoError, Failed } {
     seed(path, journal)?
     let cmd = std.sys.command(std.sys.Process.self_path()?)
     std.sys.arg(mut cmd, "write-and-die")
@@ -108,7 +108,7 @@ fn interrupt(path: str, journal: str, sidecar: str) needs { sqlite.Native, std.s
     std.sys.Stdio.write_out("ok $journal: killed writer left $left bytes in $sidecar, committed rows intact\n")?
 }
 
-fn run(dir: std.r#test.TempDir) needs { sqlite.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, std.sys.IoError, Failed } {
+priv fn run(dir: std.r#test.TempDir) needs { sqlite.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, std.sys.IoError, Failed } {
     interrupt(dir.join("rollback.db")?, "delete", "-journal")?
     interrupt(dir.join("wal.db")?, "wal", "-wal")?
     std.sys.Stdio.write_out("ok sqlite ${sqlite.version()}\n")?

@@ -22,7 +22,7 @@ pub enum Miss {
 @derive(std.Eq, std.Show)
 pub enum Excerpt { Shown { text: str, truncated: bool }, Withheld }
 
-const VISIBLE: str = """
+priv const VISIBLE: str = """
 FROM sessions s JOIN messages m ON m.session_id = s.id JOIN sources x ON x.id = s.source_id
 WHERE s.workspace IN (?, ?) AND m.role = 'user' AND (? OR (m.origin = 'original' AND s.origin = 'root'))
 """
@@ -40,7 +40,7 @@ pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Vec<contract.R
 
 /// The text table is temporary, so ending the lookup drops it. A forked session repeats earlier
 /// prompts with their time, and only one session's copy counts.
-fn ranked(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+priv fn ranked(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     let _ = s.ask("CREATE VIRTUAL TABLE temp.prompts USING fts5(body, tokenize = 'porter unicode61')", [])?
     let _ = s.ask("""
 INSERT INTO temp.prompts(rowid, body) SELECT key, body FROM (
@@ -71,7 +71,7 @@ pub fn read(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt n
     s.lookup() { mut s => turn(mut s, scope, id, reply)? }?
 }
 
-fn turn(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+priv fn turn(mut s: store.Store, scope: Scope, id: str, reply: bool) -> Excerpt needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = scope.params()
     params.push(.Text(id.clone()))
     let found = s.ask("SELECT m.body, m.session_id, m.ordinal $VISIBLE AND m.id = ?", params)?
@@ -92,7 +92,7 @@ pub fn date(ms: i64) -> str {
 }
 
 /// One keyword must match. With more, any two of them must match together.
-fn match_expression(keywords: str) -> str fails { Miss } {
+priv fn match_expression(keywords: str) -> str fails { Miss } {
     let terms: Vec<str> = []
     let term = ""
     for c in std.text.lower(keywords).chars() {
@@ -113,11 +113,11 @@ fn match_expression(keywords: str) -> str fails { Miss } {
     out
 }
 
-fn text(v: sqlite.Value) -> str fails { store.Problem } {
+priv fn text(v: sqlite.Value) -> str fails { store.Problem } {
     match v { .Text(s) => s.clone(), _ => fail .Corrupt }
 }
 
-fn excerpt(body: sqlite.Value) -> Excerpt fails { store.Problem } {
+priv fn excerpt(body: sqlite.Value) -> Excerpt fails { store.Problem } {
     let text = text(body)?
     if sensitive(text) { return .Withheld }
     let out = ""
@@ -130,13 +130,13 @@ fn excerpt(body: sqlite.Value) -> Excerpt fails { store.Problem } {
     .Shown { text: out, truncated: false }
 }
 
-const SECRET_WORDS: [str; 18] = [
+priv const SECRET_WORDS: [str; 18] = [
     "password", "credential", "apikey", "api_key", "api-key", "api key", "bearer", "secret", "token",
     "private key", "authorization", "cookie", "passphrase", "akia", "ghp_", "gho_", "ghu_", "ghs_",
 ]
 
 /// Whether `text` may hold a secret. It errs on the side of withholding.
-fn sensitive(text: str) -> bool {
+priv fn sensitive(text: str) -> bool {
     let low = std.text.ascii_lower_str(text)
     for word in SECRET_WORDS { if low.contains(word) { return true } }
     if low.contains("ghr_") { return true }
@@ -163,9 +163,9 @@ fn sensitive(text: str) -> bool {
     false
 }
 
-fn is_word(c: u8) -> bool { c >= 97 && c <= 122 || c >= 48 && c <= 57 }
+priv fn is_word(c: u8) -> bool { c >= 97 && c <= 122 || c >= 48 && c <= 57 }
 
-fn starts(bytes: [u8], at: u64, what: str) -> bool {
+priv fn starts(bytes: [u8], at: u64, what: str) -> bool {
     let want = std.bytes.of_str(what)
     at + want.len() <= bytes.len() && bytes[at..at + want.len()] == want
 }
