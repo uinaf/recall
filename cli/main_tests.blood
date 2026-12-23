@@ -63,6 +63,25 @@ test "reports a run that never ends as busy" {
     }
 }
 
+test "a second export to the same folder is busy, and one to another folder is not" {
+    provide { std.sys.Host, sqlite.Native } {
+        in_folder() { home =>
+            assert failure_of(home, "restore fixtures/common/archive-v1.jsonl --to $home/index".split(" ")) == .None
+            assert failure_of(home, ["export", "$home/archives"]) == .None
+            let before = std.sys.Fs.read("$home/archives/recall-000001.jsonl")?
+            let index = claim_quietly("$home/index")?
+            defer std.sys.Fs.close_quiet(move index)
+            let other = std.sys.Fs.open("$home/archives/.lock", .ReadWriteCreate)?
+            defer std.sys.Fs.close_quiet(move other)
+            std.sys.Fs.lock(other, .ExclusiveNonBlocking)?
+            assert failure_of(home, ["export", "$home/archives"]) == .Some(Failed { code: .Busy })
+            assert std.sys.Fs.list("$home/archives")?.len() == 2
+            assert std.sys.Fs.read("$home/archives/recall-000001.jsonl")? == before
+            assert failure_of(home, ["export", "$home/elsewhere"]) == .None
+        }?
+    }
+}
+
 fn claim_quietly(dir: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { std.sys.IoError } {
     provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } { claim(dir)? }
 }
