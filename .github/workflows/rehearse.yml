@@ -1,6 +1,7 @@
 name: Rehearse
 on:
-  pull_request:
+  push:
+    branches: [ci/semantic-release]
 permissions: {}
 jobs:
   dry:
@@ -12,14 +13,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.head_ref }}
           persist-credentials: false
       - id: next
         uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
         with:
           semantic_version: 26.0.3
           dry_run: true
-          ci: false
           branches: ci/semantic-release
           extra_plugins: |
             @semantic-release/commit-analyzer@14.0.0
