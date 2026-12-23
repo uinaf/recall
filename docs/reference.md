@@ -20,7 +20,7 @@ Every reply except the skill, help and version text is one JSON object on standa
 | `partial` | Words may be missing or changed, because Recall read this text from a damaged transcript, a fallback source or a cass archive. `--from` cannot show more of it. |
 | `gaps` | In `recall export`, the number of conversations that Recall could not read. The archive has what the index knew before. |
 
-Search counts every message that the agent wrote after a prompt that you typed, also progress updates. It leaves out subagents and turns that no typed prompt started, unless you add `--all`.
+Search counts every message that the agent wrote after a prompt that you typed, also progress updates. It leaves out subagents and turns that no typed prompt started, unless you add `--all`. It never finds the answer to a slash command, because there is no prompt to cite.
 
 A reply from the agent can describe a change that never happened. Check the code.
 
