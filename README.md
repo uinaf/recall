@@ -19,8 +19,9 @@ recall read m7 --workspace "$PWD" --reply
 
 `m7` stands in for an ID returned by search. An assistant reply can describe an intended change. Check the implementation before reporting that it shipped.
 
-- Only `recall index` writes. Run it again to pick up new conversations.
+- Lookups never change the index. Run `recall index` again to pick up new conversations.
 - A reply with a `snapshot` time may miss anything newer than that time. With `unknown`, it may miss anything.
+- `"withheld":true` means that the text may hold a secret, so recall does not show it.
 - A conversation belongs to the folder where it started, even if the agent changed folder later.
 - `recall doctor` shows what the index covers and which agents it cannot read.
 - Replies are JSON on standard output. `recall --help` lists every option.
@@ -51,12 +52,12 @@ RECALL_HOME=~/recall-restored recall doctor
 - Export works with conversations that could not be read. Its reply counts them as `gaps`, and the archive has what the index knew before.
 - Export keeps the newest two good archives, and never deletes a damaged one.
 - Restore only fills a new index. It never changes the files that the agents own.
-- Restore also reads a file from `cass archive export`. Cass shortened and redacted some text, so those messages are marked partial. A later `recall index` replaces every session whose original still exists.
+- Restore also reads a file from `cass archive export`. Cass shortened and redacted some text, so those messages are marked partial. A later `recall index` replaces a session when it finds the original transcript.
 - Archives are plain text that only you can read. Encrypt them before they leave the machine.
 
 ## Privacy
 
-The index holds private text. It lives in `~/.local/share/recall`, or in `RECALL_HOME`.
+The index holds private text. It lives in `RECALL_HOME`, or else in `recall` below `XDG_DATA_HOME`, which is `~/.local/share` by default.
 
 ## Build
 
