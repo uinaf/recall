@@ -26,6 +26,43 @@ recall read m7 --workspace "$PWD" --reply
 - `recall doctor` shows what the index covers and which agents it cannot read.
 - Replies are JSON on standard output. `recall --help` lists every option.
 
+A second `recall index` waits up to 10 minutes for the first one and says so on standard error. Lookups never wait for it. Until a first run has read some history, they answer `incomplete_index`.
+
+## Errors
+
+An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","reason":"too_many_keywords"}}`. When a command can help, `next` has it.
+
+| Exit | `code` | Meaning |
+| --- | --- | --- |
+| 0 | none | The command worked, even if it found nothing or withheld the text. |
+| 1 | `internal` | Recall could not do its work. Standard error may say why. |
+| 2 | `invalid_input` | The command or its input is wrong. `reason` says how. |
+| 3 | `unavailable` | No such prompt in this workspace. |
+| 3 | `no_reply` | The prompt has no reply. |
+| 4 | `incomplete_index` | No history has been read yet. |
+| 5 | `invalid_archive` | The archive is damaged, empty or not an archive. |
+| 6 | `conflict` | A skill that recall did not write, or that you edited, is in the way. |
+| 7 | `busy` | Another run still writes. Try again later. |
+| 8 | `damaged` | The index is damaged. |
+
+`reason` is one of `unknown_command`, `bad_arguments`, `bad_workspace`, `bad_home`, `no_keywords`, `too_many_keywords`, `input_too_long`, `not_text`, `not_found` or `in_use`. Only the first two print the usage on standard error.
+
+### Recover a damaged index
+
+Recall never deletes a damaged index. `move_away` in the reply names its folder. Move the whole folder, because the files beside `index.db` can hold history too. Then index again:
+
+```sh
+mv ~/.local/share/recall ~/recall-damaged
+recall index
+```
+
+If some of the original history is gone, restore an archive first, and then index:
+
+```sh
+recall restore ~/recall-archives/recall-000001.jsonl --to ~/.local/share/recall
+recall index
+```
+
 ## Teach your agent
 
 The bundled skill tells an agent when to look something up and how to cite it.
