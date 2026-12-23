@@ -7,14 +7,21 @@ priv struct Transcript { path: str, id: str, parent: Option<str>, len: u64, modi
 @derive(Copy, std.Eq, std.Show)
 priv enum Settled { Yes, Empty }
 
+/// How much of each end of a transcript its cursor remembers.
+priv const SAMPLE: u64 = 4096
+
+/// How far the clocks of two copies of one conversation may differ.
+priv const DRIFT_MS: i64 = 10000
+
 /// Brings the session in `file` up to date. `reader` is part of the cursor: change it when `parse`
 /// must produce different records for the same file. `parse` returns nothing for a damaged file.
 ///
-/// An agent only appends, so a file that no longer covers what the index holds is a gap.
+/// A file that was only appended to replaces what the index holds. Any other file does so only when
+/// it covers all of that, and is a gap otherwise.
 fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: str, file: Transcript, parse: [u8] -> Option<(store.Session, Vec<store.Message>)>) -> Settled needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem } {
-    let cursor = "$reader ${file.len} ${file.modified} ${file.path}\n"
+    let state = " ${file.modified} $reader ${file.path}\n"
     let before = s.checkpoint(source_id, file.id)? ?? ""
-    if before == cursor {
+    if before.starts_with("${file.len} ") && before.ends_with(state) {
         scan.unchanged += 1
         return .Yes
     }
@@ -22,37 +29,94 @@ fn Scan.transcript(mut scan: Scan, mut s: store.Store, source_id: str, reader: s
         scan.gap(file.id, .Unreadable)
         return .Yes
     }
+    let held = s.held(source_id, file.id)?
     let .Some((session, messages)) = parse(bytes) else {
         scan.gap(file.id, .Malformed)
+        if parse(without_damage(bytes)) is .Some((session, messages)) {
+            if messages.is_empty() || messages.len() < held.count || !covers(session, messages, held) { return .Yes }
+            for m in mut messages { m.partial = true }
+            scan.commit(mut s, session, messages, "")?
+        }
         return .Yes
     }
-    let held = s.held(source_id, file.id)?
-    let whole = if before.starts_with("$reader ") { messages.len() >= held.count } else { appended(before, file) || covers(messages, held) }
-    if !whole {
-        scan.gap(file.id, .Shrunk)
+    if !appended(before, bytes) && !covers(session, messages, held) {
+        scan.keep(mut s, session, messages, held)?
         return .Yes
     }
     if messages.is_empty() { return .Empty }
-    scan.commit(mut s, session, messages, cursor)?
+    scan.commit(mut s, session, messages, "${file.len} ${sample(bytes[..file.len])}$state")?
     .Yes
 }
 
-/// Whether `file` is the one behind the cursor `before` and is not shorter now. Then another reader
-/// may find fewer messages in it.
-priv fn appended(before: str, file: Transcript) -> bool {
-    let rest = before.strip_suffix(" ${file.path}\n") catch { std.NotFound { .. } => return false }
-    let state = std.text.rsplit_once(rest, " ") catch { std.NotFound { .. } => return false }
-    (std.text.parse_u64(last_part(state.before, " ")) ?? std.u64.MAX) <= file.len
+/// Both ends of `bytes`, as a short digest.
+priv fn sample(bytes: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    let near = if bytes.len() < SAMPLE { bytes.len() } else { SAMPLE }
+    hash.update(bytes[..near])
+    hash.update(bytes[bytes.len() - near..])
+    let out = ""
+    std.enc.push_hex_in(mut out, hash.finish(), 8, .Lower)
+    out
 }
 
-/// Whether `messages` reach as far as what the index holds, when no cursor can tell. This is the
-/// case after a restore. A cut transcript has lost its end. Recovered text has other keys, so there
-/// only a transcript without any prompt is refused.
-priv fn covers(messages: [store.Message], held: store.Held) -> bool {
+/// Whether `bytes` still start with the file behind the cursor `before`. Then another reader may
+/// find fewer messages in it.
+priv fn appended(before: str, bytes: [u8]) -> bool {
+    let parts = before.split(" ")
+    if parts.len() < 2 { return false }
+    let len = std.text.parse_u64(parts[0]) catch { std.Overflow { .. } | std.Malformed { .. } => return false }
+    len <= bytes.len() && sample(bytes[..len]) == parts[1]
+}
+
+/// Whether `messages` have everything that the index holds. Copies from the same transcript share
+/// their keys and positions. Any other copy only shares the time, because its keys differ and its
+/// text can be shortened. It can also call a task for a subagent a prompt.
+fn covers(session: store.Session, messages: [store.Message], held: store.Held) -> bool {
+    if held.count == 0 { return true }
+    let keys: Set<str> = Set.new()
+    let reach: u64 = 0
+    let prompts: u64 = 0
+    let first: i64 = std.i64.MAX
+    let last: i64 = std.i64.MIN
     for m in messages {
-        if held.last is .Some(key) { if m.native_key == key { return true } } else if m.role == .User { return true }
+        if m.role == .User {
+            prompts += 1
+            let _ = keys.insert(m.native_key.clone())
+        }
+        if m.ordinal > reach { reach = m.ordinal }
+        if m.time_ms is .Some(ms) {
+            if ms < first { first = ms }
+            if ms > last { last = ms }
+        }
     }
-    held.last is .None && !held.prompts
+    if held.native {
+        for key in held.prompts { if !keys.contains(key) { return false } }
+        return !messages.is_empty() && reach >= held.reach
+    }
+    if prompts == 0 && !held.prompts.is_empty() && (session.origin == .Root || messages.len() < held.count) { return false }
+    let .Some((from, to)) = held.times else { return prompts >= held.prompts.len() }
+    first != std.i64.MAX && first - DRIFT_MS <= from && last + DRIFT_MS >= to
+}
+
+/// `src` with an empty object in place of every whole line that is not JSON, so that the other
+/// lines keep their positions.
+priv fn without_damage(src: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let at: u64 = 0
+    while at < src.len() {
+        let end = std.bytes.find_byte(src, at, src.len(), '\n')
+        if end == src.len() { break }
+        let json = std.json.Cursor.new(src[at..end])
+        let whole = end == at || try_skip(mut json) && json.at_end()
+        if whole { out.push_bytes(src[at..end + 1]) } else { out.push_str("{}\n") }
+        at = end + 1
+    }
+    out.into_vec()
+}
+
+priv fn try_skip(mut json: std.json.Cursor) -> bool {
+    json.skip_value() catch { std.json.Bad { .. } => return false }
+    true
 }
 
 /// The next JSON value at or after the line at `at`, which moves behind it. Blank lines hold

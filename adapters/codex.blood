@@ -332,7 +332,8 @@ priv fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, f
             scan.gap(id, .Foreign)
             continue
         }
-        if s.held(source_id, id)?.native { continue }
+        let held = s.held(source_id, id)?
+        if held.native { continue }
         let before = s.checkpoint(source_id, id)? ?? ""
         let found = ask(mut db, PROJECTED, [.Text(id.clone())])?
         if found[0][0] == .Int(0) {
@@ -367,7 +368,7 @@ priv fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, f
             source_id: source_id.clone(), native_id: id.clone(), workspace: text(row[2])?,
             parent_native_id: lineage.parent, origin: lineage.session,
         }
-        scan.commit(mut s, session, messages, cursor)?
+        if covers(session, messages, held) { scan.commit(mut s, session, messages, cursor)? } else { scan.keep(mut s, session, messages, held)? }
     }
 }
 

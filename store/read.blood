@@ -31,21 +31,32 @@ priv fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
 @derive(std.Eq, std.Show)
 pub struct Held {
     pub count: u64
-    /// Some of it came from the agent's own transcript.
+    /// It came from the agent's own transcript.
     pub native: bool
-    pub prompts: bool
-    /// The native key of the last message from the transcript.
-    pub last: Option<str>
+    /// The native key of every prompt.
+    pub prompts: Vec<str>
+    /// The highest position.
+    pub reach: u64
+    /// The times of the earliest and the latest message.
+    pub times: Option<(i64, i64)>
 }
 
 pub fn Store.held(mut s: Store, source_id: str, native_id: str) -> Held needs { sqlite.Native } fails { sqlite.Error, Problem } {
-    let id = contract.derive_id("s", [source_id.clone(), native_id.clone()])
-    let rows = s.db.query("""
-SELECT count(*), coalesce(max(kind = 'native'), 0), coalesce(max(role = 'user'), 0),
-  (SELECT native_key FROM messages WHERE session_id = ?1 AND kind = 'native' ORDER BY ordinal DESC LIMIT 1)
-FROM messages WHERE session_id = ?1
-""", [.Text(id)])?
-    Held { count: natural(rows[0][0])?, native: int(rows[0][1])? != 0, prompts: int(rows[0][2])? != 0, last: maybe_text(rows[0][3])? }
+    let id: sqlite.Value = .Text(contract.derive_id("s", [source_id.clone(), native_id.clone()]))
+    let row = s.db.query("""
+SELECT count(*), coalesce(max(kind = 'native'), 0), coalesce(max(ordinal), 0), min(time_ms), max(time_ms) FROM messages WHERE session_id = ?
+""", [id.clone()])?[0].clone()
+    let prompts: Vec<str> = []
+    for one in s.db.query("SELECT native_key FROM messages WHERE session_id = ? AND role = 'user'", [id])? { prompts.push(text(one[0])?) }
+    let times: Option<(i64, i64)> = .None
+    if maybe_int(row[3])? is .Some(first) && maybe_int(row[4])? is .Some(last) { times = .Some((first, last)) }
+    Held { count: natural(row[0])?, native: int(row[1])? != 0, prompts, reach: natural(row[2])?, times }
+}
+
+/// Whether the message `native_key` of a session is in the index.
+pub fn Store.has(mut s: Store, source_id: str, native_id: str, native_key: str) -> bool needs { sqlite.Native } fails { sqlite.Error } {
+    let id = contract.derive_id("m", [source_id.clone(), native_id.clone(), native_key.clone()])
+    !s.db.query("SELECT 1 FROM messages WHERE id = ?", [.Text(id)])?.is_empty()
 }
 
 /// Passes the content to `visit` in archive order, without a trailer. Every record comes from the same

@@ -122,7 +122,7 @@ test "a source that always had gaps gives no time" {
     }
 }
 
-test "a gap keeps the content and the last complete time" {
+test "a source that lost messages is a gap only when it has others" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
             let _ = run(mut s, both(opencode, codex))?
@@ -130,11 +130,16 @@ test "a gap keeps the content and the last complete time" {
             put(codex, rollout([]))?
             assert run(mut s, both(opencode, codex))?[1].scan.gaps == [adapters.Gap { session: THREAD, reason: .Shrunk }]
             let after = find(s.sources()?, "codex")?
-            assert !after.complete()
-            assert after.complete_ms == before.complete_ms
+            assert after.complete()
+            assert after.complete_ms == after.read_ms
             assert after.gaps == "[{\"session\":\"$THREAD\",\"reason\":\"shrunk\"}]"
             assert find(s.sources()?, "opencode")?.complete()
-            let .Some(ms) = before.complete_ms else { fail std.NotFound {} }
+            assert before.complete()
+            assert freshness(mut s, [])? == .Current
+            assert bodies(mut s)?.len() == 3
+            let .Some(ms) = after.complete_ms else { fail std.NotFound {} }
+            put(codex, rollout(["Other"]).replace("i0", "z0"))?
+            assert run(mut s, both(opencode, codex))?[1].scan.gaps == [adapters.Gap { session: THREAD, reason: .Diverged }]
             assert freshness(mut s, [])? == .Stale(.Some(ms))
             assert bodies(mut s)?.len() == 3
         }?
@@ -309,6 +314,29 @@ test "history that moved while unreadable keeps its identity" {
     }
 }
 
+test "restored history finds its files again after an empty folder was indexed" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, _opencode, codex =>
+            let place = [Wanted { provider: .Codex, root: codex.clone() }]
+            let _ = run(mut s, place)?
+            let records: Vec<contract.Record> = []
+            s.each_record() { r => records.push(r.clone()) }?
+            let r = store.Store.create("$codex-restored.db")?
+            defer r.close()
+            r.update() { mut r => for record in records { r.restore(record)? } }?
+            assert freshness(mut r, place)? == .Stale(.None)
+            assert worth_running(mut r, place)?
+            std.sys.Fs.rename("$codex/sessions", "$codex/away")?
+            let _ = run(mut r, place)?
+            std.sys.Fs.rename("$codex/away", "$codex/sessions")?
+            assert run(mut r, place)?[0].id == s.sources()?[0].id
+            assert r.sources()?.len() == 1
+            assert bodies(mut r)? == ["First"]
+            assert freshness(mut r, place)? == .Current
+        }?
+    }
+}
+
 test "restored history continues when its live source is indexed" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>
@@ -346,10 +374,10 @@ FROM messages m JOIN sessions s ON s.id = m.session_id LEFT JOIN sessions p ON p
     out
 }
 
-/// Does what an agent can do to its history between two runs.
-fn work(mut state: u64, clock: u64, opencode: str, codex: str, mut threads: Vec<str>) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
+/// Does one of the first `kinds` things that an agent can do to its history. The last one deletes.
+fn work(mut state: u64, kinds: u64, clock: u64, opencode: str, codex: str, mut threads: Vec<str>) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError } {
     let side = if next(mut state, 2) == 0 { "ses_root" } else { "ses_side" }
-    match next(mut state, 7) {
+    match next(mut state, kinds) {
         0 | 1 | 2 => {
             let i = next(mut state, 2)
             let id = if i == 0 { THREAD } else { OTHER }
@@ -361,8 +389,9 @@ fn work(mut state: u64, clock: u64, opencode: str, codex: str, mut threads: Vec<
         }
         3 => change(opencode, "INSERT INTO session_message SELECT 'new_$clock', '$side', 'user', max(seq) + 1, $clock, $clock, '{\"text\":\"Word $clock\"}' FROM session_message WHERE session_id = '$side'")?,
         4 => change(opencode, "UPDATE session_message SET data = '{\"text\":\"Edit $clock\"}', time_updated = $clock WHERE type = 'user' AND session_id = '$side'")?,
-        5 => change(opencode, "DELETE FROM session_message WHERE id IN (SELECT id FROM session_message WHERE id LIKE 'new_%' LIMIT 1)")?,
-        _ => change(opencode, "UPDATE session_v2 SET directory = '/demo/$clock', parent_id = CASE WHEN parent_id IS NULL THEN 'ses_root' END WHERE id = 'ses_side'")?,
+        6 => change(opencode, "DELETE FROM session_message WHERE id IN (SELECT id FROM session_message WHERE id LIKE 'new_%' LIMIT 1)")?,
+        5 => change(opencode, "UPDATE session_v2 SET directory = '/demo/$clock', parent_id = CASE WHEN parent_id IS NULL THEN 'ses_root' END WHERE id = 'ses_side'")?,
+        _ => {}
     }
 }
 
@@ -372,7 +401,7 @@ test "after any work, an index that was kept up to date or restored equals a new
             let state = seed % 2147483646 + 1
             let threads: Vec<str> = [rollout(["First"]), ""]
             for round in 0u64..12 {
-                for step in 0u64..1 + next(mut state, 3) { work(mut state, 1000 + round * 10 + step, opencode, codex, mut threads)? }
+                for step in 0u64..1 + next(mut state, 3) { work(mut state, 7, 1000 + round * 10 + step, opencode, codex, mut threads)? }
                 for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
                 let path = "$codex/fresh-$round.db"
                 let fresh = store.Store.create(path)?
@@ -385,7 +414,7 @@ test "after any work, an index that was kept up to date or restored equals a new
             let restored = store.Store.create("$codex/restored.db")?
             defer restored.close()
             restored.update() { mut r => for record in records { r.restore(record)? } }?
-            for step in 0u64..3 { work(mut state, 2000 + step, opencode, codex, mut threads)? }
+            for step in 0u64..3 { work(mut state, 6, 2000 + step, opencode, codex, mut threads)? }
             for o in run(mut s, both(opencode, codex))? { assert o.scan.gaps == [] }
             for o in run(mut restored, both(opencode, codex))? { assert o.scan.gaps == [] }
             assert content(mut restored)? == content(mut s)?
