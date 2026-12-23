@@ -23,8 +23,9 @@ priv struct Lineage { parent: Option<str>, session: contract.SessionOrigin, prom
 
 /// Copies every changed Codex thread below `home` into the current update of `s`.
 ///
-/// A populated rollout always wins. A thread whose rollout disappeared stays in the index.
-priv fn scan_codex(mut s: store.Store, source_id: str, home: str, options: Options) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, Refusal } {
+/// A populated rollout always wins. A thread whose rollout disappeared stays in the index. Codex's own
+/// databases can fail without undoing the rollouts.
+priv fn scan_codex(mut s: store.Store, source_id: str, home: str, options: Options) -> Scan needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
     let root = std.sys.Fs.resolve(home)?
     let scan = Scan {}
     if !std.sys.Fs.exists("$root/${FOLDERS[0]}")? && !std.sys.Fs.exists("$root/${FOLDERS[1]}")? { scan.missing(mut s, source_id)? }
@@ -41,7 +42,14 @@ priv fn scan_codex(mut s: store.Store, source_id: str, home: str, options: Optio
         let settled = scan.transcript(mut s, source_id, ROLLOUT_READER, file) { bytes => (try read_rollout(bytes, source_id, file)).ok() }?
         if settled == .Yes { let _ = folders.seen.insert(id.clone()) }
     }
-    if options.recover { recover(mut s, mut scan, source_id, root, folders)? }
+    if options.recover {
+        recover(mut s, mut scan, source_id, root, folders) catch {
+            Refusal.Unreadable | std.sys.IoError { .. } => scan.gap("", .Unreadable),
+            Refusal.UnsupportedSchema => scan.gap("", .Unsupported),
+            Refusal.BadRecord => scan.gap("", .Malformed),
+            _ => ?,
+        }
+    }
     scan
 }
 

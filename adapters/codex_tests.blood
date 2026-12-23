@@ -571,9 +571,7 @@ test "a deleted thread is not recovered and a half-present history is refused" {
             assert scan_home(mut s, home, recover)?.gaps == []
             assert only(turns(mut s)?, "1/") == []
             std.sys.Fs.remove("$home/state_5.sqlite")?
-            let refused = false
-            let _ = scan_home(mut s, home, recover) catch { Refusal.UnsupportedSchema => { refused = true; Scan {} }, _ => ? }
-            assert refused
+            assert scan_home(mut s, home, recover)? == Scan { gaps: [Gap { session: "", reason: .Unsupported }] }
             std.sys.Fs.remove("$home/thread_history_1.sqlite")?
             assert scan_home(mut s, home, recover)? == Scan {}
         }?
