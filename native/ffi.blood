@@ -4,6 +4,7 @@ const OPEN_READONLY: i32 = 1
 const OPEN_READWRITE: i32 = 2
 const OPEN_CREATE: i32 = 4
 const OPEN_EXRESCODE: i32 = 33554432
+const FCNTL_PERSIST_WAL: i32 = 10
 const ROW: i32 = 100
 const DONE: i32 = 101
 const TRANSIENT: i64 = -1
@@ -20,6 +21,7 @@ pub extern service Native {
     priv fn open(path: std.ffi.CStr, mut db: RawDb, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
     priv fn close(db: RawDb) -> i32 = "sqlite3_close"
     priv fn busy_timeout(db: RawDb, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    priv fn file_control(db: RawDb, schema: std.ffi.CStr, op: i32, mut value: i32) -> i32 = "sqlite3_file_control"
     priv fn errmsg(db: RawDb) -> std.ffi.CStr = "sqlite3_errmsg"
     priv fn errstr(code: i32) -> std.ffi.CStr = "sqlite3_errstr"
     priv fn exec(db: RawDb, sql: std.ffi.CStr, callback: Option<std.ffi.Ptr<u8>>, ctx: Option<std.ffi.Ptr<u8>>, err: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_exec"
