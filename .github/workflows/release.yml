@@ -72,10 +72,52 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  sign:
+    name: Sign for macOS
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.outputs.version != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    env:
+      ARCHIVE: recall-${{ needs.plan.outputs.version }}-macos-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos-26
+          path: unsigned
+      - run: mkdir signed && tar -xzf "unsigned/$ARCHIVE.tar.gz" -C signed
+      - uses: uinaf/.github/.github/actions/sign-macos@bce323e6a2dc9296de3e840b336de49d5047c929 # v4.2.0
+        with:
+          path: signed/${{ env.ARCHIVE }}/recall
+          identifier: dev.uinaf.recall
+          certificate-p12-base64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
+          certificate-password: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          notary-key-p8-base64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          notary-key-id: ${{ vars.APPLE_NOTARY_API_KEY_ID }}
+          notary-issuer-id: ${{ vars.APPLE_NOTARY_API_ISSUER_ID }}
+      - run: packaging/archive.sh "signed/$ARCHIVE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-26
+          path: signed/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   trial:
     name: Install on ${{ matrix.runner }}
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [plan, build, sign]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.sign.result == 'success' || needs.sign.result == 'skipped' && needs.plan.outputs.version == '')
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
@@ -95,6 +137,8 @@ jobs:
           name: release-${{ matrix.runner }}
           path: release
       - run: packaging/trial.sh release/*.tar.gz
+        env:
+          TEAM_ID: ${{ needs.plan.outputs.version != '' && '54QY62678F' || '' }}
 
   publish:
     needs: [plan, trial]
@@ -103,6 +147,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     outputs:
       published: ${{ steps.check.outputs.published }}
     steps:
@@ -114,6 +160,10 @@ jobs:
         with:
           path: release
           merge-multiple: true
+      - name: Attest the tested archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
       - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
         with:
           semantic_version: 26.0.3
@@ -142,6 +192,10 @@ jobs:
           cd published
           test "$(ls ./*.tar.gz | wc -l)" -eq 3
           sha256sum -c SHA256SUMS
+          for archive in ./*.tar.gz; do
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-digest "$GITHUB_SHA"
+          done
           echo published=true >>"$GITHUB_OUTPUT"
 
   homebrew:

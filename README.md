@@ -23,7 +23,11 @@ mkdir -p ~/.local/bin && mv recall-*/recall ~/.local/bin/
 recall --version
 ```
 
-The macOS binary has only an ad-hoc signature. macOS can block a copy that a browser downloaded, so use `gh release download -R uinaf/recall` or `curl`.
+The macOS binary is signed and notarized. To check that this repository built an archive, on any system:
+
+```sh
+gh attestation verify recall-*.tar.gz --repo uinaf/recall
+```
 
 ## Use
 
