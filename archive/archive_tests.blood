@@ -167,7 +167,7 @@ test "the records come from the state that was found ready" {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             let bodies = ""
             s.lookup() { mut s =>
-                ready(mut s)?
+                let _ = ready(mut s)?
                 meddle(dir.replace("archives", "index.db"))?
                 s.each_record() { r => if r is .Message { body, .. } { bodies.push(body) } }?
             }?
@@ -208,7 +208,9 @@ test "exports what it has of a source with gaps, but not of one that was never r
             assert refused
             assert !std.sys.Fs.exists(dir)?
             s.update() { mut s => s.put_scan("codex-1", .Some(1), "", "[{\"session\":\"x\",\"reason\":\"shrunk\"}]")? }?
-            assert export(mut s, dir)?.counts.source == 2
+            let done = export(mut s, dir)?
+            assert done.counts.source == 2
+            assert done.gaps == 1
         }?
     }
 }

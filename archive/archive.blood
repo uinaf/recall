@@ -16,9 +16,9 @@ pub enum Refusal {
     Empty,
 }
 
-/// A checked archive.
+/// A checked archive. `gaps` counts what the exported index could not bring up to date.
 @derive(std.Eq, std.Show)
-pub struct Receipt { pub path: str, pub counts: contract.Counts, pub sha256: str }
+pub struct Receipt { pub path: str, pub counts: contract.Counts, pub sha256: str, pub gaps: u64 = 0 }
 
 priv const PENDING: str = ".recall-pending.jsonl"
 priv const BUFFER: u64 = 1048576
@@ -26,7 +26,7 @@ priv const MAX_LINE: u64 = 1073741824
 
 /// Adds a checked archive of everything in the index to `dir`, then removes the ones it replaces.
 pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
-    ready(mut s)?
+    let _ = ready(mut s)?
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
     let lock = private_file("$dir/.lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lock)
@@ -36,11 +36,13 @@ pub fn export(mut s: store.Store, dir: str) -> Receipt needs { sqlite.Native, st
     }
     let pending = "$dir/$PENDING"
     if std.sys.Fs.exists(pending)? { std.sys.Fs.remove(pending)? }
-    s.lookup() { mut s =>
-        ready(mut s)?
+    let gaps = s.lookup() { mut s =>
+        let gaps = ready(mut s)?
         write(mut s, pending)?
+        gaps
     }?
     let receipt = verify(pending)?
+    receipt.gaps = gaps
     let kept = generations(dir)?
     let next = if kept.is_empty() { 1 } else { kept[kept.len() - 1] + 1 }
     receipt.path = name(dir, next)
@@ -66,12 +68,19 @@ priv fn prune(dir: str, older: [u64]) needs { std.sys.Fs } fails { std.sys.IoErr
     }
 }
 
+/// Refuses an index that is not ready for export, or returns the number of its gaps.
+///
 /// The index keeps what it has of a conversation that went bad, so a gap does not make a new archive
 /// poorer than the last one. Refusing it would end all backups because of one broken file.
-priv fn ready(mut s: store.Store) needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
+priv fn ready(mut s: store.Store) -> u64 needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
     let sources = s.sources()?
     if sources.is_empty() { fail .Incomplete }
-    for source in sources { if source.root is .Some(_) && source.read_ms is .None { fail .Incomplete } }
+    let gaps: u64 = 0
+    for source in sources {
+        if source.root is .Some(_) && source.read_ms is .None { fail .Incomplete }
+        gaps += (std.json.decode<Vec<adapters.Gap>>(source.gaps) catch { std.json.Bad { .. } => fail store.Problem.Corrupt }).len()
+    }
+    gaps
 }
 
 priv fn write(mut s: store.Store, path: str) needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError } {
