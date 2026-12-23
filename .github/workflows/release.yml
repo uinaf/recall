@@ -94,7 +94,7 @@ jobs:
           name: release-macos-26
           path: unsigned
       - run: mkdir signed && tar -xzf "unsigned/$ARCHIVE.tar.gz" -C signed
-      - uses: uinaf/.github/.github/actions/sign-macos@8ee24a516ae30211cc59db779f3e001d50b0da6d # v4.3.0
+      - uses: uinaf/.github/.github/actions/sign-macos@5f3901bedcc798f8c00bbbd6775e56f5e4a5c99f # v4.3.1
         with:
           path: signed/${{ env.ARCHIVE }}/recall
           identifier: dev.uinaf.recall
