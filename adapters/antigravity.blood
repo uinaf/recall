@@ -1,7 +1,7 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-priv const ANTIGRAVITY_READER: str = "antigravity-2"
+priv const ANTIGRAVITY_READER: str = "antigravity-3"
 
 /// What Antigravity records about a conversation outside its transcript.
 priv struct Talk { workspace: str, parent: Option<str> }

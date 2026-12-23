@@ -142,13 +142,8 @@ priv fn within(request: Request) -> query.Scope needs { std.sys.Fs } fails { Fai
 /// Agents record the folder as they saw it, so both the given and the resolved path count.
 priv fn scope_of(request: Request) -> query.Scope needs { std.sys.Fs } fails { Failed } {
     let .Some(given) = request.workspace else { fail Failed { code: .InvalidInput } }
-    let path = given.clone()
-    while path.len() > 1 && path.ends_with("/") { path = path[..path.len() - 1].clone() }
-    if !path.starts_with("/") || path == "/" || path.contains("\0") { fail Failed { code: .InvalidInput } }
-    let below = path[1..].clone()
-    for part in below.split("/") {
-        if part.is_empty() || part == "." || part == ".." { fail Failed { code: .InvalidInput } }
-    }
+    if !given.starts_with("/") || given.contains("\0") || given.split("/").contains("..") { fail Failed { code: .InvalidInput } }
+    let path = adapters.folder(given)
     let resolved = std.sys.Fs.resolve(path) ?? path.clone()
     if resolved == "/" { fail Failed { code: .InvalidInput } }
     query.Scope { workspaces: (path, resolved), all: request.all }

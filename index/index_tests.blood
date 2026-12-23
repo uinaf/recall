@@ -122,6 +122,16 @@ test "a source that always had gaps gives no time" {
     }
 }
 
+test "a conversation without a folder is listed, but makes nothing stale" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_sources() { mut s, opencode, codex =>
+            put(codex, rollout(["First"]).replace("/demo", ""))?
+            assert run(mut s, both(opencode, codex))?[1].scan.gaps == [adapters.Gap { session: THREAD, reason: .NoFolder }]
+            assert freshness(mut s, [])? == .Current
+        }?
+    }
+}
+
 test "a source that lost messages is a gap only when it has others" {
     provide { sqlite.Native, std.sys.Host } {
         with_sources() { mut s, opencode, codex =>

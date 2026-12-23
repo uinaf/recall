@@ -34,15 +34,19 @@ fn Scope.params(s: Scope) -> Vec<sqlite.Value> {
 /// The best matches, best first. Ranking sees only the prompts in `scope`, so other workspaces
 /// cannot influence it.
 pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
-    let expression = match_expression(keywords)?
-    s.lookup() { mut s => ranked(mut s, scope, expression)? }?
+    let terms = split(keywords)?
+    s.lookup() { mut s => {
+        let kept = distinct(mut s, terms)?
+        if kept.is_empty() { return [] }
+        ranked(mut s, scope, match_expression(kept))?
+    } }?
 }
 
 /// The text table is temporary, so ending the lookup drops it. A forked session repeats earlier
 /// prompts with their time, and only one session's copy counts.
 /// The table is slow to fill unless keys arrive in order.
 priv fn ranked(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
-    let _ = s.ask("CREATE VIRTUAL TABLE temp.prompts USING fts5(body, tokenize = 'porter unicode61')", [])?
+    let _ = s.ask("CREATE VIRTUAL TABLE temp.prompts USING fts5(body, $TOKENIZER)", [])?
     let _ = s.ask("""
 INSERT INTO temp.prompts(rowid, body) SELECT key, body FROM (
   SELECT key, body, min(id) FROM (
@@ -95,8 +99,8 @@ pub fn date(ms: i64) -> str {
     std.time.format_rfc3339(std.time.Timestamp { ns: std.i64.saturating_mul(std.i64.div_floor(ms, 1000), 1000000000) })
 }
 
-/// One keyword must match. With more, any two of them must match together.
-priv fn match_expression(keywords: str) -> str fails { Miss } {
+/// The distinct keywords in lower case.
+priv fn split(keywords: str) -> Vec<str> fails { Miss } {
     let terms: Vec<str> = []
     let term = ""
     for c in std.text.lower(keywords).chars() {
@@ -106,6 +110,26 @@ priv fn match_expression(keywords: str) -> str fails { Miss } {
     }
     if !term.is_empty() && !terms.contains(term) { terms.push(term.clone()) }
     if terms.is_empty() || terms.len() > 12 { fail .BadKeywords }
+    terms
+}
+
+priv const TOKENIZER: str = "tokenize = 'porter unicode61'"
+
+/// The first of the `terms` that search cannot tell apart, such as two forms of one word. SQLite's own
+/// tokenizer decides.
+priv fn distinct(mut s: store.Store, terms: [str]) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let _ = s.ask("CREATE VIRTUAL TABLE temp.keywords USING fts5(body, $TOKENIZER)", [])?
+    let _ = s.ask("CREATE VIRTUAL TABLE temp.stems USING fts5vocab(temp, keywords, instance)", [])?
+    for i in 0..terms.len() { let _ = s.ask("INSERT INTO temp.keywords(rowid, body) VALUES (?, ?)", [.Int(i.to_i64()), .Text(terms[i].clone())])? }
+    let out: Vec<str> = []
+    for row in s.ask("SELECT min(doc) FROM (SELECT doc, group_concat(term, ' ' ORDER BY offset) AS stem FROM temp.stems GROUP BY doc) GROUP BY stem ORDER BY 1", [])? {
+        if row[0] is .Int(i) { out.push(terms[i.to_u64()].clone()) }
+    }
+    out
+}
+
+/// One keyword must match. With more, any two of them must match together.
+priv fn match_expression(terms: [str]) -> str {
     if terms.len() == 1 { return "\"${terms[0]}\"" }
     let out = ""
     for i in 0..terms.len() {
@@ -133,44 +157,4 @@ priv fn excerpt(row: [sqlite.Value]) -> Excerpt fails { store.Problem } {
         count += 1
     }
     .Shown { text: out, truncated: false, partial }
-}
-
-priv const SECRET_WORDS: [str; 18] = [
-    "password", "credential", "apikey", "api_key", "api-key", "api key", "bearer", "secret", "token",
-    "private key", "authorization", "cookie", "passphrase", "akia", "ghp_", "gho_", "ghu_", "ghs_",
-]
-
-/// Whether `text` may hold a secret. It errs on the side of withholding.
-priv fn sensitive(text: str) -> bool {
-    let low = std.text.ascii_lower_str(text)
-    for word in SECRET_WORDS { if low.contains(word) { return true } }
-    if low.contains("ghr_") { return true }
-    let bytes = std.bytes.of_str(low)
-    let run: u64 = 0
-    for i in 0..bytes.len() {
-        let c = bytes[i]
-        let word = c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 || c == 45
-        run = if word { run + 1 } else { 0 }
-        if run == 32 { return true }
-        let fresh = i == 0 || !is_word(bytes[i - 1])
-        if fresh && starts(bytes, i, "sk-") { return true }
-        if starts(bytes, i, "pwd") {
-            let j = i + 3
-            while j < bytes.len() && (bytes[j] == 32 || bytes[j] >= 9 && bytes[j] <= 13) { j += 1 }
-            if j < bytes.len() && (bytes[j] == 58 || bytes[j] == 61) { return true }
-        }
-        if starts(bytes, i, "://") {
-            let j = i + 3
-            while j < bytes.len() && bytes[j] > 32 && bytes[j] != 47 && bytes[j] != 64 { j += 1 }
-            if j > i + 3 && j < bytes.len() && bytes[j] == 64 { return true }
-        }
-    }
-    false
-}
-
-priv fn is_word(c: u8) -> bool { c >= 97 && c <= 122 || c >= 48 && c <= 57 }
-
-priv fn starts(bytes: [u8], at: u64, what: str) -> bool {
-    let want = std.bytes.of_str(what)
-    at + want.len() <= bytes.len() && bytes[at..at + want.len()] == want
 }

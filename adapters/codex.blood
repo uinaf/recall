@@ -1,8 +1,8 @@
 namespace adapters
 
 /// Part of every cursor. Increase it when the same source must produce different records.
-priv const ROLLOUT_READER: str = "rollout-4"
-priv const HISTORY_READER: str = "history-1"
+priv const ROLLOUT_READER: str = "rollout-5"
+priv const HISTORY_READER: str = "history-2"
 
 priv const MAX_ROLLOUT: u64 = 1073741824
 priv const FOLDERS: [str; 2] = ["sessions", "archived_sessions"]
@@ -15,6 +15,9 @@ priv struct Folders {
     blocked: Vec<str>
     excluded: Vec<str>
 }
+
+/// The text of a prompt in parts, and the number of answers before it.
+priv struct Prompt { parts: Vec<str>, said: u64 }
 
 priv struct Lineage { parent: Option<str>, session: contract.SessionOrigin, prompt: contract.MessageOrigin }
 
@@ -128,9 +131,10 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
     let prompt = contract.MessageOrigin.Unknown
     let messages: Vec<store.Message> = []
     let itemized = false
-    let answers: Vec<(str, u64, store.Message)> = []
-    let sent: Vec<store.Message> = []
-    let asked: u64 = 0
+    let answers: Vec<(str, store.Message)> = []
+    let listed: Vec<Prompt> = []
+    let sent: Vec<(Prompt, store.Message)> = []
+    let said: u64 = 0
     let at: u64 = 0
     let line: u64 = 0
     while next_line(src, mut at)? is .Some(json) {
@@ -153,16 +157,19 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
         let event = payload.str_or("type", "")?
         if kind == "response_item" && event == "message" {
             let role = payload.str_or("role", "")?
-            let body = joined(payload, if role == "user" { "\n" } else { "" })?
+            let parts = if role == "user" { written(payload)? } else { [] }
+            let body = if role == "user" { std.text.join(parts, "\n") } else { joined(payload, "")? }
             let ordinal = json.opt_u64("ordinal")? ?? (line - 1)
             let m = store.Message {
                 native_key: "line-$ordinal", ordinal, role: if role == "user" { .User } else { .Assistant },
-                origin: if role == "user" { if prompt == .Original { .Unknown } else { prompt } } else { .Original }, body,
+                origin: if role == "user" { prompt } else { .Original }, body,
                 time_ms: match json.opt_str("timestamp")? { .Some(stamp) => millis(stamp)?, .None => .None },
                 metadata: "{\"item\":${utf8(payload.raw()?)?}}", kind: .Native, partial: false,
             }
-            if role == "assistant" && !m.body.is_empty() { answers.push((payload.str_or("id", "")?, asked, m)) }
-            else if role == "user" && !injected(m.body) { sent.push(m) }
+            if role == "assistant" && !m.body.is_empty() {
+                said += 1
+                answers.push((payload.str_or("id", "")?, m))
+            } else if !parts.is_empty() { sent.push((Prompt { parts, said }, m)) }
         }
         let item = payload
         let time: Option<i64> = .None
@@ -174,7 +181,8 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
         if time is .None && json.opt_str("timestamp")? is .Some(stamp) { time = millis(stamp)? }
         let ordinal = json.opt_u64("ordinal")? ?? (line - 1)
         if rollout_item(kind, item, itemized, prompt)? is .Some((role, origin, body)) {
-            if role == .User { asked += 1 }
+            if role == .Assistant { said += 1 }
+            if role == .User { listed.push(Prompt { parts: if itemized { pieces(item)? } else { [body.clone()] }, said }) }
             messages.push(store.Message {
                 native_key: if itemized { item.str_or("id", "")? } else { "line-$ordinal" },
                 ordinal, role, origin, body, time_ms: time, metadata: "{\"item\":${utf8(item.raw()?)?}}",
@@ -184,41 +192,82 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
         }
     }
     let .Some(found) = session else { fail .BadRecord }
-    add_unlisted(mut messages, answers)
-    if asked == 0 && !sent.is_empty() {
-        for m in sent { messages.push(m.clone()) }
-        messages.sort_by_key() { m => m.ordinal }
-    }
+    add_prompts(mut messages, listed, sent)
+    add_answers(mut messages, answers)
     (found, messages)
 }
 
-/// Whether Codex put `text` in the model's history itself. Some threads record their prompt only
-/// there, between instructions and context.
+/// What someone wrote in a user message to the model, which also carries instructions and context.
+/// Codex says what each part is, and only the text can tell where it does not.
+priv fn written(message: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let parts: Vec<str> = []
+    if message.opt_field("content")? is .Some(content) { while content.next_elem()? is .Some(part) { parts.push(part.opt_str("text")? ?? "") } }
+    let kinds: Vec<str> = []
+    if message.opt_field("internal_chat_message_metadata_passthrough")? is .Some(more) {
+        if more.opt_field("content_item_kinds")? is .Some(list) { while list.next_elem()? is .Some(kind) { kinds.push(kind.as_str()?) } }
+    }
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let kind = if kinds.len() == parts.len() { kinds[i].clone() } else { "unknown" }
+        if parts[i].trim().is_empty() || kind != "user.text" && (kind != "unknown" || injected(parts[i])) { continue }
+        out.push(parts[i].clone())
+    }
+    out
+}
+
+/// Whether Codex put `text` in the model's history itself.
 priv fn injected(text: str) -> bool {
     let start = text.trim_start()
     for one in CODEX_INJECTED { if start.starts_with(one) { return true } }
-    start.is_empty()
+    false
 }
 
-priv const CODEX_INJECTED: [str; 9] = [
+priv const CODEX_INJECTED: [str; 23] = [
     "# AGENTS.md instructions", "<environment_context>", "<user_instructions>", "<turn_aborted>", "<user_action>", "<skill>",
-    "<guardian_", "<no retained transcript", "<node_repl_review_evidence>",
+    "<guardian_", "<no retained transcript", "<node_repl_review_evidence>", "<user_shell_command>", "<subagent_notification>",
+    "<agent_message_board_notification>", "<codex_internal_context", "<goal_context>", "<recommended_plugins>", "<hook_prompt",
+    "<external_", "<image>", "<image name=", "</image>", "Warning: The maximum number of unified exec processes",
+    "Warning: apply_patch was requested via ", "Warning: Your account was flagged for potentially high-risk cyber activity",
 ]
 
+/// Codex sometimes sends a prompt to the model but completes no item for it. An item repeats a prompt
+/// when no answer is between them and its text is the same. The model also gets the names of images.
+priv fn add_prompts(mut messages: Vec<store.Message>, listed: [Prompt], sent: [(Prompt, store.Message)]) {
+    let open = listed.to_vec()
+    let before = messages.len()
+    for (prompt, m) in sent {
+        let twin = open.find_index(|one| one.said == prompt.said && repeats(prompt.parts, one.parts))
+        if twin is .Some(i) { let _ = open.try_remove(i) } else { messages.push(m.clone()) }
+    }
+    if messages.len() > before { messages.sort_by_key() { m => m.ordinal } }
+}
+
+priv fn repeats(sent: Vec<str>, listed: Vec<str>) -> bool {
+    let whole = std.text.join(listed, "")
+    if whole.is_empty() { return false }
+    if std.text.join(sent, "") == whole { return true }
+    for part in listed { if !sent.contains(part) { return false } }
+    true
+}
+
 /// Codex sometimes sends an answer to the model's history but completes no item for it. Each answer
-/// comes with its item ID and the number of prompts before it. An item repeats an answer when it has
-/// the same ID, or the same text in the same turn.
-priv fn add_unlisted(mut messages: Vec<store.Message>, answers: [(str, u64, store.Message)]) {
+/// comes with its item ID. An item repeats an answer when it has the same ID, or the same text in the
+/// same turn.
+priv fn add_answers(mut messages: Vec<store.Message>, answers: [(str, store.Message)]) {
     let listed: Set<str> = Set.new()
-    let asked: u64 = 0
+    let prompts: Vec<u64> = []
     for m in messages {
-        if m.role == .User { asked += 1 }
+        if m.role == .User { prompts.push(m.ordinal) }
         if m.role != .Assistant { continue }
         let _ = listed.insert(m.native_key.clone())
-        let _ = listed.insert("$asked ${m.body}")
+        let _ = listed.insert("${prompts.len()} ${m.body}")
     }
     let before = messages.len()
-    for (id, turn, m) in answers { if !listed.contains(id) && !listed.contains("$turn ${m.body}") { messages.push(m.clone()) } }
+    let turn: u64 = 0
+    for (id, m) in answers {
+        while turn < prompts.len() && prompts[turn] < m.ordinal { turn += 1 }
+        if !listed.contains(id) && !listed.contains("$turn ${m.body}") { messages.push(m.clone()) }
+    }
     if messages.len() > before { messages.sort_by_key() { m => m.ordinal } }
 }
 
@@ -246,14 +295,15 @@ priv fn rollout_item(kind: str, item: std.json.Cursor, itemized: bool, prompt: c
     }
 }
 
-priv fn joined(item: std.json.Cursor, separator: str) -> str fails { std.json.Bad } {
-    let .Some(list) = item.opt_field("content")? else { return item.str_or("text", "")? }
-    let out = ""
+priv fn joined(item: std.json.Cursor, separator: str) -> str fails { std.json.Bad } { std.text.join(pieces(item)?, separator) }
+
+/// Every text in `item` that is not empty.
+priv fn pieces(item: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(list) = item.opt_field("content")? else { return [item.str_or("text", "")?] }
     while list.next_elem()? is .Some(part) {
-        if part.opt_str("text")? is .Some(piece) {
-            if !out.is_empty() { out.push(separator) }
-            out.push(piece)
-        }
+        let text = part.str_or("text", "")?
+        if !text.is_empty() { out.push(text) }
     }
     out
 }

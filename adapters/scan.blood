@@ -28,9 +28,12 @@ pub enum Reason {
     Diverged,
     /// The session is behind a symbolic link or outside the source.
     Foreign,
+    /// A person typed into the session, but it names no folder. The index has it, and no lookup finds it.
+    NoFolder,
 }
 
-/// A session that this scan could not bring up to date. The index keeps its previous content.
+/// A session that this scan could not bring up to date, or that no lookup can find. The index keeps
+/// its previous content.
 /// `session` is empty when the whole source is affected.
 @derive(std.Eq, std.Show, std.Json)
 pub struct Gap { pub session: str, pub reason: Reason }
@@ -66,8 +69,13 @@ fn Scan.keep(mut scan: Scan, mut s: store.Store, session: store.Session, message
     scan.gap(session.native_id, reason)
 }
 
+/// `path` in the one spelling that the index and lookups use, or empty when there is none. The folder
+/// does not have to exist.
+pub fn folder(path: str) -> str { if path.is_empty() { "" } else { std.path.normalize(path) } }
+
 /// Stores `messages` with `cursor`, or records why it could not. What no archive can hold must not
-/// get into the index, because it would block every export.
+/// get into the index, because it would block every export. A session without a folder gets no
+/// cursor, so that every scan reports it.
 fn Scan.commit(mut scan: Scan, mut s: store.Store, session: store.Session, messages: [store.Message], cursor: str) needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     for m in messages {
         if m.ordinal > contract.MAX_COUNT || !contract.is_metadata(m.metadata) {
@@ -75,13 +83,16 @@ fn Scan.commit(mut scan: Scan, mut s: store.Store, session: store.Session, messa
             return
         }
     }
+    let placed = store.Session { workspace: folder(session.workspace), ..session.clone() }
     let collided = false
-    s.replace_session(session, messages) catch { store.Problem.Collision => { collided = true }, _ => ? }
+    s.replace_session(placed, messages) catch { store.Problem.Collision => { collided = true }, _ => ? }
     if collided {
         scan.gap(session.native_id, .Collision)
         return
     }
-    s.put_checkpoint(session.source_id, session.native_id, cursor)?
+    let homeless = placed.workspace.is_empty() && session.origin == .Root && messages.any() { m => m.role == .User && m.origin == .Original }
+    if homeless { scan.gap(session.native_id, .NoFolder) }
+    s.put_checkpoint(session.source_id, session.native_id, if homeless { "" } else { cursor })?
     scan.changed += 1
 }
 

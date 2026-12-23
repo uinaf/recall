@@ -76,6 +76,12 @@ user Keep the index local over there
 agent Only elsewhere.
 END
 
+mkdir "$home/real"
+ln -s real "$home/link"
+thread 4 "$home/link/" '"cli"' <<'END'
+user Keep the linked folder
+END
+
 run index >"$home/reply"
 grep -q '"index":"current"' "$home/reply" || { cat "$home/reply" "$home/stderr" >&2; exit 1; }
 
@@ -83,10 +89,13 @@ asked=$(find_id 'index local' /demo)
 expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" read "$asked" --workspace /demo
 expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo/ --reply
 echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\"}]}" search --workspace /demo
+expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Keep the index local?\"}" read "$asked" --workspace /./demo//.
 echo 'child' | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 for word in --help -h help; do
   echo "$word" | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 done
+
+[ -n "$(find_id linked "$home//link/.")" ] || { echo "another spelling of a folder finds nothing" >&2; exit 1; }
 
 chmod -R a-w "$home/.local"
 expect 0 "{\"v\":1,\"id\":\"$asked\",\"excerpt\":\"Yes. Use SQLite.\"}" read "$asked" --workspace /demo --reply
@@ -105,7 +114,7 @@ expect 3 "$(error unavailable)" read "$foreign" --workspace /demo --all --reply
 expect 0 "{\"v\":1,\"id\":\"$(find_id backup /demo)\",\"withheld\":true}" read "$(find_id backup /demo)" --workspace /demo --reply
 expect 3 "$(error no_reply)" read "$(find_id release /demo)" --workspace /demo --reply
 
-for bad in / demo /demo/../other ''; do
+for bad in / // /. demo /demo/../other ''; do
   echo index | expect 2 "$(refused_input bad_workspace)" search --workspace "$bad"
 done
 if grep -q '^usage: ' "$home/stderr"; then echo "a bad value prints the usage" >&2; exit 1; fi

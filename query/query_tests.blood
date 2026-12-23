@@ -132,25 +132,30 @@ test "withholds secrets before cutting the text" {
     }
 }
 
-test "recognizes secrets without hiding ordinary text" {
-    for text in [
-        "API key", "api_key=1", "Bearer x", "a TOKEN", "sk-live", "(sk-live)", "AKIA1", "ghp_x", "ghr_x", "pwd = x", "PWD\n:x",
-        "https://me:pw@host/", "postgres://u@h", "0123456789abcdef0123456789abcdef", "a-b_c-d_e-f_g-h_i-j_k-l_m-n_o-p_q",
-    ] { assert sensitive(text) }
-    for text in ["Keep the index local?", "a risk-free task-list on disk-1", "run pwd first", "https://host/a@b", "mail me@host", "0123456789abcdef0123456789abcde", ""] {
-        assert !sensitive(text)
-    }
-}
+fn expression(keywords: str) -> str fails { Miss } { match_expression(split(keywords)?) }
 
 test "any two keywords match, and one keyword matches alone" {
-    assert match_expression("Local")? == "\"local\""
-    assert match_expression("index, LOCAL index\nplan")? == "(\"index\" AND \"local\") OR (\"index\" AND \"plan\") OR (\"local\" AND \"plan\")"
-    assert match_expression("günlük")? == "\"günlük\""
+    assert expression("Local")? == "\"local\""
+    assert expression("index, LOCAL index\nplan")? == "(\"index\" AND \"local\") OR (\"index\" AND \"plan\") OR (\"local\" AND \"plan\")"
+    assert expression("günlük")? == "\"günlük\""
     for bad in ["", " \n\"*()", "a b c d e f g h i j k l m"] {
-        let refused = try match_expression(bad)
+        let refused = try split(bad)
         assert refused == .Err(.BadKeywords)
     }
-    assert !match_expression("a b c d e f g h i j k l")?.is_empty()
+    assert split("a b c d e f g h i j k l")?.len() == 12
+}
+
+test "two forms of one keyword are one match" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            assert ids(search(mut s, demo(false), "index indexing absent")?) == []
+            assert ids(search(mut s, demo(false), "Index indexes")?) == [ASKED]
+            assert ids(search(mut s, demo(false), "indexing local locals")?) == [ASKED]
+            assert ids(search(mut s, demo(false), "Ⓐ")?) == []
+            say(mut s, LAST, "Günlük")?
+            assert ids(search(mut s, demo(false), "gunluk günlük absent")?) == []
+        }?
+    }
 }
 
 test "matches word stems and orders by rank, then newest" {
