@@ -55,10 +55,15 @@ priv fn covers(messages: [store.Message], held: store.Held) -> bool {
     held.last is .None && !held.prompts
 }
 
-/// The JSON value on the line at `at`, which moves to the next line. A last line without its line
+/// The next JSON value at or after the line at `at`, which moves behind it. Blank lines hold
+/// nothing. A last line without its line
 /// feed is still being written, so it does not count.
 priv fn next_line(src: [u8], mut at: u64) -> Option<std.json.Cursor> fails { std.json.Bad, Refusal } {
     let end = std.bytes.find_byte(src, at, src.len(), '\n')
+    while end == at && end < src.len() {
+        at += 1
+        end = std.bytes.find_byte(src, at, src.len(), '\n')
+    }
     if end == src.len() { return .None }
     let json = std.json.Cursor.new(src[at..end])
     at = end + 1

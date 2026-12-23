@@ -196,17 +196,25 @@ test "one export at a time" {
     }
 }
 
-test "exports what it has of a source with gaps, but not of one that was never read" {
+test "exports what it has when a source has gaps, but not when none was read" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, dir =>
-            s.update() { mut s =>
+            let unread = "[{\"session\":\"\",\"reason\":\"unreadable\"}]"
+            let empty = store.Store.create("$dir.db")?
+            defer empty.close()
+            empty.update() { mut s =>
                 s.put_source("codex-1", "codex", .Some("/gone"))?
-                s.put_scan("codex-1", .None, "", "[{\"session\":\"\",\"reason\":\"unreadable\"}]")?
+                s.put_scan("codex-1", .None, "", unread)?
             }?
             let refused = false
-            let _ = export(mut s, dir) catch { Refusal.Incomplete => { refused = true; verify(SAMPLE)? }, _ => ? }
+            let _ = export(mut empty, dir) catch { Refusal.Incomplete => { refused = true; verify(SAMPLE)? }, _ => ? }
             assert refused
             assert !std.sys.Fs.exists(dir)?
+            s.update() { mut s =>
+                s.put_source("codex-1", "codex", .Some("/gone"))?
+                s.put_scan("codex-1", .None, "", unread)?
+            }?
+            assert export(mut s, dir)?.gaps == 1
             s.update() { mut s => s.put_scan("codex-1", .Some(1), "", "[{\"session\":\"x\",\"reason\":\"shrunk\"}]")? }?
             let done = export(mut s, dir)?
             assert done.counts.source == 2

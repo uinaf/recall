@@ -237,7 +237,7 @@ priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Failed } {
 
 priv fn refused(why: archive.Refusal) -> Failed needs { std.sys.Stdio } {
     let (code, text): (contract.Code, str) = match why {
-        .Incomplete => (.IncompleteIndex, "a source was never read"),
+        .Incomplete => (.IncompleteIndex, "no history has been read"),
         .Busy => (.Internal, "another export is running"),
         .InUse => (.InvalidInput, "the destination already holds history"),
         .Empty => (.InvalidArchive, "the archive has no messages"),
@@ -346,7 +346,7 @@ priv fn open_index() -> store.Store needs { sqlite.Native, std.sys.Env, std.sys.
     }
 }
 
-/// Refuses an index with a source that was never read. Otherwise, the time to report with the results.
+/// Refuses an index that has not read any source. Otherwise, the time to report with the results.
 priv fn snapshot(mut s: store.Store) -> Option<str> needs { sqlite.Native, std.sys.Env, std.sys.Fs } fails { Failed } {
     let from = places(false)?
     match index.freshness(mut s, from) catch { sqlite.Error { code, .. } => fail broke(code), _ => fail damaged() } {

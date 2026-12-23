@@ -68,9 +68,9 @@ pub enum IndexState {
     Unusable,
     /// The index is broken. Move it away, then index again or restore an archive.
     Damaged,
-    /// A source has never been read.
+    /// No source has been read.
     Incomplete,
-    /// A source changed, or part of it could not be read.
+    /// A source changed, or some of the history could not be read.
     Stale,
     Current,
 }

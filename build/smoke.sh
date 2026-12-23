@@ -95,7 +95,7 @@ echo | expect 2 "$(error invalid_input)" search --workspace /demo
 echo a b c d e f g h i j k l m | expect 2 "$(error invalid_input)" search --workspace /demo
 head -c 5000 /dev/zero | tr '\0' a | expect 2 "$(error invalid_input)" search --workspace /demo
 
-echo >>"$home/.codex/sessions/rollout-00000000-0000-4000-8000-000000000003.jsonl"
+echo broken >>"$home/.codex/sessions/rollout-00000000-0000-4000-8000-000000000003.jsonl"
 run read "$asked" --workspace /demo | grep -q '"snapshot":"20' || { echo "a stale read has no snapshot" >&2; exit 1; }
 run doctor | grep -q '"index":"stale".*"next":"recall index"' || { echo "doctor does not report a stale index" >&2; exit 1; }
 
@@ -111,6 +111,7 @@ run export "$home/archives" >"$home/first"
 file=$(sed -n 's/.*"path":"\([^"]*\)".*/\1/p' "$home/first")
 [ "$file" = "$home/archives/recall-000001.jsonl" ]
 expect 0 "$(cat "$home/first")" verify "$file"
+cp -R "$home/.codex" "$home/.codex-kept"
 rm -rf "$home/.codex"
 expect 0 "$(cat "$home/first")" restore "$file" --to "$home/restored"
 expect 2 "$(error invalid_input)" restore "$file" --to "$home/restored"
@@ -153,6 +154,14 @@ chmod u+x "$home/broken/.codex"
 grep -q '"reason":"unreadable"' "$home/reply" || { cat "$home/reply" >&2; exit 1; }
 if grep -q '"next"' "$home/reply"; then echo "doctor repeats advice without access" >&2; exit 1; fi
 broken doctor | grep -q '"next":"recall index"' || { echo "doctor ignores restored folder access" >&2; exit 1; }
+
+rm -rf "$home/broken"
+mkdir -p "$home/broken/.local/share/opencode"
+broken index | grep -q '"sources":\[\],"uncovered":\[\]}' || { echo "index repeats advice without any history" >&2; exit 1; }
+echo junk >"$home/broken/.local/share/opencode/opencode.db"
+cp -R "$home/.codex-kept" "$home/broken/.codex"
+broken index >/dev/null
+echo 'index local' | broken search --workspace /demo | grep -q '"id":.*"snapshot":"unknown"' || { echo "one broken agent stops every lookup" >&2; exit 1; }
 
 mkdir -p "$home/pipes/.local/share/opencode" "$home/pipes/.gemini/antigravity-cli/brain"
 mkfifo "$home/pipes/.local/share/opencode/opencode.db" "$home/pipes/.gemini/antigravity-cli/history.jsonl"
