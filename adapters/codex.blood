@@ -117,10 +117,16 @@ fn scan_rollout(mut s: store.Store, mut scan: Scan, source_id: str, file: Found)
         scan.unchanged += 1
         return true
     }
+    let first = std.sys.Fs.lstat(file.path) ?? std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
     let bytes = std.sys.Fs.read(file.path) catch { std.sys.IoError { .. } => {
         scan.gap(file.id, .Unreadable)
         return true
     } }
+    let last = std.sys.Fs.lstat(file.path) ?? first
+    if !grew(first, last) {
+        scan.gap(file.id, .Unreadable)
+        return true
+    }
     if file.path.ends_with(".zst") {
         let plain = try std.compress.zstd.decompress(bytes, MAX_ROLLOUT)
         match plain {
@@ -135,6 +141,7 @@ fn scan_rollout(mut s: store.Store, mut scan: Scan, source_id: str, file: Found)
         std.json.Bad { .. } => .None,
         Refusal.BadRecord => .None,
         Refusal.UnsupportedSchema => .None,
+        Refusal.Unreadable => .None,
     }
     let .Some((session, messages)) = parsed else {
         scan.gap(file.id, .Malformed)
@@ -148,6 +155,12 @@ fn scan_rollout(mut s: store.Store, mut scan: Scan, source_id: str, file: Found)
     if messages.is_empty() { return false }
     scan.commit(mut s, session, messages, "$cursor${messages.len()}")?
     true
+}
+
+/// Whether a file that was read between two looks is one whole file: untouched, or only appended to.
+fn grew(first: std.sys.Stat, last: std.sys.Stat) -> bool {
+    first.kind == .File && last.kind == .File && first.inode == last.inode && first.dev == last.dev && last.len >= first.len
+        && (last.len > first.len || last.modified == first.modified)
 }
 
 /// The thread in `src`. A last line without its line feed is still being written and is left out.
@@ -287,13 +300,14 @@ fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, folder
     for path in [state.clone(), history.clone()] {
         if !std.sys.Fs.exists(path)? || std.sys.Fs.lstat(path)?.kind != .File { fail .UnsupportedSchema }
     }
-    let db = sqlite.Db.open(state, .ReadOnly)?
+    let db = open_source(state)?
     defer db.close()
-    let _ = db.query("ATTACH ? AS history", [.Text(history.clone())])?
-    db.exec("BEGIN")?
-    let tables = db.query("SELECT name FROM main.sqlite_schema WHERE name IN ('threads', 'thread_spawn_edges') UNION ALL SELECT name FROM history.sqlite_schema WHERE name = 'thread_items'", [])?
+    let _ = ask(mut db, "COMMIT", [])?
+    let _ = ask(mut db, "ATTACH ? AS history", [.Text(history.clone())])?
+    let _ = ask(mut db, "BEGIN", [])?
+    let tables = ask(mut db, "SELECT name FROM main.sqlite_schema WHERE name IN ('threads', 'thread_spawn_edges') UNION ALL SELECT name FROM history.sqlite_schema WHERE name = 'thread_items'", [])?
     if tables.len() != 3 { fail .UnsupportedSchema }
-    for row in db.query(RECOVERABLE, [])? {
+    for row in ask(mut db, RECOVERABLE, [])? {
         let recorded = text(row[1])?
         let .Some(id) = rollout_id(recorded) else {
             scan.gap(text(row[0])?, .Foreign)
@@ -311,7 +325,7 @@ fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, folder
         }
         let before = s.checkpoint(source_id, id)? ?? ""
         if before.starts_with("$ROLLOUT_READER ") { continue }
-        let found = db.query(PROJECTED, [.Text(id.clone())])?
+        let found = ask(mut db, PROJECTED, [.Text(id.clone())])?
         if found[0][0] == .Int(0) {
             scan.lost += 1
             continue
@@ -326,12 +340,16 @@ fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, folder
             continue
         }
         let messages: Vec<store.Message> = []
-        let readable = true
         let lineage = Lineage { parent: .None, session: .Unknown, prompt: .Unknown }
+        let readable = true
         stored_lineage(row, mut lineage) catch { std.json.Bad { .. } => { readable = false }, _ => ? }
-        db.each(PROJECTED_ITEMS, [.Text(id.clone())]) { move m =>
-            messages.push(projected_message(m, lineage.prompt)?)
-        } catch { std.json.Bad { .. } => { readable = false }, Refusal.BadRecord => { readable = false }, _ => ? }
+        for m in ask(mut db, PROJECTED_ITEMS, [.Text(id.clone())])? {
+            messages.push(projected_message(m, lineage.prompt) catch {
+                std.json.Bad { .. } => { readable = false; break },
+                Refusal.BadRecord => { readable = false; break },
+                _ => ?,
+            })
+        }
         if !readable {
             scan.gap(id, .Malformed)
             continue

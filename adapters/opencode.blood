@@ -24,13 +24,12 @@ ORDER BY m.seq
 ///
 /// The whole scan reads one snapshot. A session deleted from OpenCode stays in the index.
 pub fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan needs { sqlite.Native } fails { sqlite.Error, store.Problem, Refusal } {
-    let db = sqlite.Db.open(path, .ReadOnly)?
+    let db = open_source(path)?
     defer db.close()
-    db.exec("BEGIN")?
-    let tables = db.query("SELECT name FROM sqlite_schema WHERE name IN ('session_v2', 'session_message', 'session_part')", [])?
+    let tables = ask(mut db, "SELECT name FROM sqlite_schema WHERE name IN ('session_v2', 'session_message', 'session_part')", [])?
     if tables.len() != 3 { fail .UnsupportedSchema }
     let scan = Scan {}
-    for row in db.query(OPENCODE_SESSIONS, [.Int(OPENCODE_READER)])? {
+    for row in ask(mut db, OPENCODE_SESSIONS, [.Int(OPENCODE_READER)])? {
         let native_id = text(row[0])?
         let cursor = text(row[3])?
         if s.checkpoint(source_id, native_id)? == .Some(cursor.clone()) {
@@ -45,10 +44,13 @@ pub fn scan_opencode(mut s: store.Store, source_id: str, path: str) -> Scan need
             origin: match row[2] { .Null => .Root, .Text(id) => if id.is_empty() { .Unknown } else { .Child }, _ => .Unknown },
         }
         let messages: Vec<store.Message> = []
-        let readable = true
-        db.each(OPENCODE_MESSAGES, [.Text(native_id.clone())]) { move m =>
-            messages.push(opencode_message(m, session.origin)?)
-        } catch { std.json.Bad { .. } => { readable = false }, Refusal.BadRecord => { readable = false }, _ => ? }
+        let readable = for m in ask(mut db, OPENCODE_MESSAGES, [.Text(native_id.clone())])? {
+            messages.push(opencode_message(m, session.origin) catch {
+                std.json.Bad { .. } => break false,
+                Refusal.BadRecord => break false,
+                _ => ?,
+            })
+        } else { true }
         if readable { scan.commit(mut s, session, messages, cursor)? } else { scan.gap(native_id, .Malformed) }
     }
     scan

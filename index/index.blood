@@ -1,0 +1,141 @@
+/// Runs the adapters and records how complete each source is.
+namespace index
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Provider { OpenCode, Codex }
+
+/// History to index. `root` is the OpenCode database or the Codex home.
+@derive(std.Eq, std.Show)
+pub struct Wanted {
+    pub provider: Provider
+    pub root: str
+    pub recover: bool = false
+    pub exclude: Vec<str> = []
+}
+
+@derive(std.Eq, std.Show)
+pub struct Outcome { pub id: str, pub provider: Provider, pub scan: adapters.Scan }
+
+/// How far lookups can trust the index.
+@derive(Copy, std.Eq, std.Show)
+pub enum Freshness {
+    Current,
+    /// Something changed or could not be read after this time, in milliseconds.
+    Stale(i64),
+    /// A source has never been read.
+    Incomplete,
+}
+
+fn Provider.name(p: Provider) -> str {
+    match p { .OpenCode => "opencode", .Codex => "codex" }
+}
+
+/// Indexes each source in its own update, so one bad source cannot hold back the others.
+pub fn run(mut s: store.Store, wanted: [Wanted]) -> Vec<Outcome> needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
+    let out: Vec<Outcome> = []
+    for w in wanted {
+        let root = std.sys.Fs.resolve(w.root)?
+        let id = bind(mut s, w.provider, root)?
+        let at = std.sys.Clock.wall().ns / 1000000
+        let seen = fingerprint(w.provider, root)?
+        let refused: Option<adapters.Reason> = .None
+        let scan = s.update() { mut s =>
+            s.put_source(id, w.provider.name(), id, .Some(root.clone()))?
+            let scan = match w.provider {
+                .OpenCode => adapters.scan_opencode(mut s, id, root)?,
+                .Codex => adapters.scan_codex(mut s, id, root, adapters.CodexOptions { recover: w.recover, exclude: w.exclude.clone() })?,
+            }
+            s.put_scan(id, .Some(at), seen, std.json.encode(scan.gaps))?
+            scan
+        } catch {
+            adapters.Refusal.Unreadable => { refused = .Some(.Unreadable); adapters.Scan {} },
+            adapters.Refusal.BadRecord => { refused = .Some(.Malformed); adapters.Scan {} },
+            adapters.Refusal.UnsupportedSchema => { refused = .Some(.Unsupported); adapters.Scan {} },
+            std.sys.IoError { .. } => { refused = .Some(.Unreadable); adapters.Scan {} },
+            _ => ?,
+        }
+        if refused is .Some(reason) {
+            scan.gaps = [adapters.Gap { session: "", reason }]
+            s.update() { mut s =>
+                s.put_source(id, w.provider.name(), id, .Some(root.clone()))?
+                s.put_scan(id, .None, seen, std.json.encode(scan.gaps))?
+            }?
+        }
+        out.push(Outcome { id, provider: w.provider, scan })
+    }
+    out
+}
+
+/// The source that already owns `root`. When exactly one source of this provider lost its root,
+/// the history moved, so that source continues at `root`.
+fn bind(mut s: store.Store, provider: Provider, root: str) -> str needs { sqlite.Native, std.sys.Fs, std.sys.Random } fails { sqlite.Error, store.Problem, std.sys.IoError, std.os.Errno } {
+    let orphans: Vec<str> = []
+    for known in s.sources()? {
+        if known.provider != provider.name() { continue }
+        let .Some(old) = known.root else { continue }
+        if old == root { return known.id.clone() }
+        if !std.sys.Fs.exists(old)? { orphans.push(known.id.clone()) }
+    }
+    if orphans.len() == 1 { return orphans[0].clone() }
+    let id = "${provider.name()}-"
+    std.enc.push_hex_in(mut id, std.sys.Random.bytes(8)?, 8, .Lower)
+    id
+}
+
+/// Sizes and edit times of the files that every session change touches.
+fn fingerprint(provider: Provider, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = match provider {
+        .OpenCode => [root.clone(), "$root-wal"],
+        .Codex => [
+            "$root/state_5.sqlite", "$root/state_5.sqlite-wal", "$root/history.jsonl", "$root/session_index.jsonl",
+            "$root/sessions", "$root/archived_sessions",
+        ],
+    }
+    let out = ""
+    for path in files {
+        if std.sys.Fs.exists(path)? {
+            let stat = std.sys.Fs.stat(path)?
+            out.push("${stat.len} ${stat.modified.ns};")
+        } else { out.push(";") }
+    }
+    out
+}
+
+pub fn freshness(mut s: store.Store) -> Freshness needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError } {
+    let sources = s.sources()?
+    if sources.is_empty() { return .Incomplete }
+    let oldest: Option<i64> = .None
+    for source in sources {
+        let .Some(root) = source.root else { continue }
+        let .Some(read) = source.read_ms else { return .Incomplete }
+        let provider: Provider = if source.provider == "codex" { .Codex } else { .OpenCode }
+        let since: Option<i64> = if source.gaps != "[]" { .Some(source.complete_ms ?? read) } else {
+            if fingerprint(provider, root)? != source.fingerprint { .Some(read) } else { .None }
+        }
+        if since is .Some(ms) && ms < (oldest ?? std.i64.MAX) { oldest = .Some(ms) }
+    }
+    if oldest is .Some(ms) { .Stale(ms) } else { .Current }
+}
+
+/// An agent that keeps history on this machine in a form that recall cannot read yet.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Uncovered { pub provider: str, pub path: str }
+
+const UNCOVERED: [(str, str); 6] = [
+    ("claude_code", ".claude/projects"),
+    ("claude_code", "Library/Application Support/Claude"),
+    ("antigravity", ".gemini/antigravity-cli/brain"),
+    ("cursor", ".cursor/projects"),
+    ("grok", ".grok/sessions"),
+    ("grok_bot", "Library/Application Support/Grok Bot"),
+]
+
+pub fn uncovered(home: str) -> Vec<Uncovered> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Uncovered> = []
+    for (provider, path) in UNCOVERED {
+        let full = "$home/$path"
+        if std.sys.Fs.exists(full)? { out.push(Uncovered { provider: provider.clone(), path: full }) }
+    }
+    out
+}
