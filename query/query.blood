@@ -185,6 +185,13 @@ pub fn read(mut s: store.Store, scope: Scope, id: str, part: Part = .Prompt, fro
     s.lookup() { mut s => turn(mut s, scope, id, part, from)? }?
 }
 
+/// What the agent said after the message at `?2` of the session `?1`, up to the next prompt.
+priv const ANSWERS: str = """
+FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
+  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND ordinal > ?2
+    AND CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END), 9223372036854775807)
+"""
+
 priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -> Passage needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = bindings(mut s, scope)?
     params.push(.Text(id.clone()))
@@ -197,25 +204,25 @@ priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -
 SELECT body, partial FROM messages WHERE session_id = ? AND role = 'assistant' AND body != '' AND ordinal < ?
 ORDER BY ordinal DESC LIMIT 1
 """, place)?,
-        .Reply | .Replies => s.ask("""
-SELECT body, partial FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal > ?2
-  AND ordinal < coalesce((SELECT min(ordinal) FROM messages WHERE session_id = ?1 AND ordinal > ?2
-    AND CASE role WHEN 'user' THEN json_extract(metadata, '$$.queued') IS NULL WHEN 'system' THEN json_extract(metadata, '$$.command') IS NOT NULL END), 9223372036854775807)
-ORDER BY ordinal
-""", place)?,
+        .Reply => s.ask("SELECT body, partial $ANSWERS ORDER BY ordinal DESC LIMIT 1", place)?,
+        .Replies => s.ask("SELECT body, partial $ANSWERS ORDER BY ordinal", place)?,
     }
     if said.is_empty() { fail .NoReply }
     let bodies: Vec<str> = []
     let partial = false
-    for row in said[if part == .Replies { 0 } else { said.len() - 1 }..] {
+    for row in said {
         bodies.push(text(row[0])?)
         if row[1] == .Int(1) { partial = true }
     }
     let (shown, truncated) = cut(masked_all(bodies), from, contract.EXCERPT_CHARS)
+    let replies: Option<u64> = .None
+    if part == .Reply || part == .Replies {
+        if s.ask("SELECT count(*) $ANSWERS", place)?[0][0] is .Int(n) && n > 1 { replies = .Some(n.to_u64()) }
+    }
     let prompt = found[0]
     Passage {
         session: text(prompt[4])?, source: text(prompt[5])?, date: moment(prompt[6]),
-        excerpt: Excerpt { text: shown, truncated, partial, replies: if said.len() > 1 { .Some(said.len()) } else { .None } },
+        excerpt: Excerpt { text: shown, truncated, partial, replies },
     }
 }
 
