@@ -5,8 +5,9 @@ namespace sqlite
 @derive(std.Eq, std.Show)
 pub struct Error { pub code: i32, pub message: str }
 
+/// A column or parameter. `Opaque` is a column that holds a blob, or text that is not UTF-8.
 @derive(std.Eq, std.Show)
-pub enum Value { Null, Int(i64), Real(f64), Text(str) }
+pub enum Value { Null, Int(i64), Real(f64), Text(str), Opaque }
 
 @derive(Copy, std.Eq)
 pub enum Mode { ReadOnly, ReadWrite, Create }
@@ -104,6 +105,7 @@ fn bind(db: RawDb, stmt: RawStmt, index: i32, value: Value) needs { Native } fai
         .Null => Native.bind_null(stmt, index),
         .Int(n) => Native.bind_int(stmt, index, n),
         .Real(n) => Native.bind_real(stmt, index, n),
+        .Opaque => fail misuse("an opaque value cannot be bound"),
         .Text(s) => {
             if s.len() > std.i32.MAX.to_u64() { fail misuse("text is too long") }
             let bytes = if s.is_empty() { "\0" } else { s }
@@ -123,8 +125,9 @@ fn column(stmt: RawStmt, index: i32) -> Value needs { Native } fails { Error } {
             if len == 0 { return .Text("") }
             let bytes: Vec<u8> = Vec.filled(len, 0)
             let _ = Native.copy(mut bytes.items.slice_mut(0, len), src, std.ffi.CSize.from_u64(len))
-            .Text(std.text.from_utf8(bytes) catch { _ => fail misuse("text is not UTF-8") })
+            .Text(std.text.from_utf8(bytes) catch { std.Malformed { .. } => return .Opaque })
         }
+        4 => .Opaque,
         5 => .Null,
         _ => fail misuse("unsupported column type"),
     }

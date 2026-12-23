@@ -1,0 +1,72 @@
+/// Readers for each agent's own history. They never write to it.
+namespace adapters
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Refusal {
+    /// The source has a layout that this version cannot read.
+    UnsupportedSchema,
+    /// A field that identifies or orders history is missing or has the wrong type.
+    BadRecord,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Reason {
+    /// Two messages claim one identity or position, or two files claim one session.
+    Collision,
+    /// The session exists but cannot be parsed.
+    Malformed,
+    /// A file or folder cannot be read.
+    Unreadable,
+    /// The source now holds fewer messages than the index.
+    Shrunk,
+    /// The session is behind a symbolic link or outside the source.
+    Foreign,
+}
+
+/// A session that this scan could not bring up to date. The index keeps its previous content.
+@derive(std.Eq, std.Show)
+pub struct Gap { pub session: str, pub reason: Reason }
+
+/// What one scan did. The source is completely indexed only when `gaps` is empty.
+@derive(std.Eq, std.Show)
+pub struct Scan {
+    pub changed: u64 = 0
+    pub unchanged: u64 = 0
+    /// Sessions the agent still lists but no longer has any content for.
+    pub lost: u64 = 0
+    pub gaps: Vec<Gap> = []
+}
+
+fn Scan.gap(mut scan: Scan, session: str, reason: Reason) {
+    scan.gaps.push(Gap { session: session.clone(), reason })
+}
+
+/// Stores `messages` with `cursor`, or records why it could not.
+fn Scan.commit(mut scan: Scan, mut s: store.Store, session: store.Session, messages: [store.Message], cursor: str) needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let collided = false
+    s.replace_session(session, messages) catch { store.Problem.Collision => { collided = true }, _ => ? }
+    if collided {
+        scan.gap(session.native_id, .Collision)
+        return
+    }
+    s.put_checkpoint(session.source_id, session.native_id, cursor)?
+    scan.changed += 1
+}
+
+fn text(v: sqlite.Value) -> str fails { Refusal } {
+    match v { .Text(s) => s.clone(), _ => fail .BadRecord }
+}
+
+fn maybe_text(v: sqlite.Value) -> Option<str> fails { Refusal } {
+    match v { .Null => .None, .Text(s) => if s.is_empty() { .None } else { .Some(s.clone()) }, _ => fail .BadRecord }
+}
+
+fn int(v: sqlite.Value) -> i64 fails { Refusal } {
+    match v { .Int(n) => n, _ => fail .BadRecord }
+}
+
+fn natural(v: sqlite.Value) -> u64 fails { Refusal } {
+    let n = int(v)?
+    if n < 0 { fail .BadRecord }
+    n.to_u64()
+}

@@ -40,8 +40,6 @@ test "reports invalid input and stays usable" {
         assert code_of(try db.query("SELECT ?", [])) == 21
         assert code_of(try db.query("", [])) == 21
         assert code_of(try db.query("SELECT 1 \0", [])) == 21
-        assert code_of(try db.query("SELECT x'00'", [])) == 21
-        assert code_of(try db.query("SELECT CAST(x'ff' AS TEXT)", [])) == 21
         db.exec("CREATE TABLE t(x UNIQUE); INSERT INTO t VALUES (1)")?
         assert code_of(try db.query("INSERT INTO t VALUES (?)", [.Int(1)])) == 2067
         assert db.query("SELECT count(*) FROM t", [])? == [[.Int(1)]]
@@ -71,5 +69,13 @@ test "refuses a missing database and writes through a read-only connection" {
         assert (missing is .Err(e) && e.code == 14)
         assert created is .Ok(_)
         assert refused == .Ok(8)
+    }
+}
+
+test "blobs and damaged text arrive as opaque values" {
+    provide { Native, std.sys.Host } {
+        let db = Db.open(":memory:", .Create)?
+        defer db.close()
+        assert db.query("SELECT x'00', CAST(x'ff' AS TEXT), 'ok'", [])? == [[.Opaque, .Opaque, .Text("ok")]]
     }
 }

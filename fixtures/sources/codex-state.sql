@@ -1,0 +1,12 @@
+CREATE TABLE threads(
+  id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, cwd TEXT NOT NULL, source TEXT NOT NULL, thread_source TEXT
+);
+CREATE TABLE thread_spawn_edges(
+  parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL
+);
+INSERT INTO threads VALUES
+  ('00000000-0000-4000-8000-000000000001', 'HOME/sessions/2026/01/02/rollout-2026-01-02T10-00-00-00000000-0000-4000-8000-000000000001.jsonl', '/demo', 'cli', 'user'),
+  ('00000000-0000-4000-8000-000000000003', 'archived_sessions/rollout-2026-01-02T10-00-00-00000000-0000-4000-8000-000000000003.jsonl', '/demo', '{"subagent":"review"}', 'subagent'),
+  ('00000000-0000-4000-8000-000000000004', 'HOME/sessions/2026/01/02/rollout-2026-01-02T10-00-00-00000000-0000-4000-8000-000000000004.jsonl.zst', '/demo', 'cli', NULL);
+INSERT INTO thread_spawn_edges VALUES
+  ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003', 'closed');
