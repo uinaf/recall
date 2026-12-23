@@ -108,7 +108,7 @@ RECALL_HOME=~/recall-restored recall doctor
 - Export works with conversations that could not be read. Its reply counts them as `gaps`, and the archive has what the index knew before.
 - Export keeps the newest two good archives, and never deletes a damaged one.
 - Restore only fills a new index. It never changes the files that the agents own.
-- Restore also reads a file from `cass archive export`. Cass shortened and redacted some text, so those messages are marked partial. A later `recall index` replaces a session when it finds the original transcript.
+- Restore also reads a file from `cass archive export`. Cass shortened and redacted some text, so those messages are marked partial. A later `recall index` replaces a session only when the original transcript covers all of it.
 - Archives are plain text that only you can read. Encrypt them before they leave the machine.
 
 ## Privacy

@@ -21,12 +21,13 @@ pub fn Source.complete(s: Source) -> bool {
     settled(s.gaps) && (s.root is .None || s.complete_ms is .Some(_))
 }
 
-/// The number of `gaps` that hide something. In a shrunk session the index holds more than the source.
+/// The number of `gaps` that hide something. In a shrunk session the index holds more than the source,
+/// and one without a folder is in the index although no lookup finds it.
 pub fn Source.missing(s: Source) -> u64 fails { std.json.Bad } { hiding(s.gaps)? }
 
 priv fn hiding(gaps: str) -> u64 fails { std.json.Bad } {
     let n: u64 = 0
-    for gap in std.json.decode<Vec<contract.SourceGap>>(gaps)? { if gap.reason != "shrunk" { n += 1 } }
+    for gap in std.json.decode<Vec<contract.SourceGap>>(gaps)? { if gap.reason != "shrunk" && gap.reason != "no_folder" { n += 1 } }
     n
 }
 

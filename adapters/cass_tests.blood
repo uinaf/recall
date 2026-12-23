@@ -144,6 +144,16 @@ test "keeps extra data that is not JSON as text, and refuses a negative position
     }
 }
 
+test "stores a folder from cass in the usual spelling" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_export() { mut s, path =>
+            put(path, resealed(std.sys.Fs.read_text(EXPORT)?.replace("\"value\":\"/demo\"", "\"value\":\"/demo//\""))?)?
+            assert copy_cass(mut s, path)? is .Some(_)
+            assert s.ask("SELECT DISTINCT workspace FROM sessions", [])? == [[.Text("/demo")]]
+        }?
+    }
+}
+
 test "live history replaces the copy from cass" {
     provide { sqlite.Native, std.sys.Host } {
         with_claude() { mut s, home =>

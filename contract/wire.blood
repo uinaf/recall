@@ -56,7 +56,7 @@ pub enum Fault {
     UnknownCommand,
     /// An argument is missing, unknown or in the wrong place.
     BadArguments,
-    /// The workspace is not an absolute path to a folder below `/`, or it has a `.` or `..` part.
+    /// The workspace is not an absolute path to a folder below `/`, or it has a `..` part.
     BadWorkspace,
     /// `RECALL_HOME` is not an absolute path.
     BadHome,
