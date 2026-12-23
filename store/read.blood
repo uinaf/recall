@@ -27,6 +27,28 @@ priv fn unwire<T: std.Json>(v: sqlite.Value) -> T fails { Problem } {
     std.json.decode<T>(quoted) catch { std.json.Bad { .. } => fail .Corrupt }
 }
 
+/// What the index holds of one session, whatever wrote it.
+@derive(std.Eq, std.Show)
+pub struct Held {
+    pub count: u64
+    /// Some of it came from the agent's own transcript.
+    pub native: bool
+    pub prompts: bool
+    /// The native key of the last message from the transcript.
+    pub last: Option<str>
+}
+
+pub fn Store.held(mut s: Store, source_id: str, native_id: str) -> Held needs { sqlite.Native } fails { sqlite.Error, Problem } {
+    let id = contract.derive_id("s", [source_id.clone(), native_id.clone()])
+    let rows = s.db.query("""
+SELECT count(DISTINCT m.id), coalesce(max(p.kind = 'native'), 0), coalesce(max(m.role = 'user'), 0),
+  (SELECT q.native_key FROM messages n JOIN provenance q ON q.message_id = n.id
+   WHERE n.session_id = ?1 AND q.kind = 'native' ORDER BY n.ordinal DESC LIMIT 1)
+FROM messages m JOIN provenance p ON p.message_id = m.id WHERE m.session_id = ?1
+""", [.Text(id)])?
+    Held { count: natural(rows[0][0])?, native: int(rows[0][1])? != 0, prompts: int(rows[0][2])? != 0, last: maybe_text(rows[0][3])? }
+}
+
 /// Passes the content to `visit` in archive order, without a trailer. Every record comes from the same
 /// generation, even while another process writes. Inside an update that is the uncommitted one.
 pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } {
