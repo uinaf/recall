@@ -1,4 +1,4 @@
-<img src="assets/icon.png" width="128" height="128" alt="Recall">
+![recall — find and cite local coding conversations.](https://uinaf.dev/og/banner/recall.png)
 
 # recall
 
