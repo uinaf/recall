@@ -195,8 +195,14 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
 /// there, between instructions and context.
 priv fn injected(text: str) -> bool {
     let start = text.trim_start()
-    start.is_empty() || start.starts_with("<") || start.starts_with("# AGENTS.md instructions")
+    for one in CODEX_INJECTED { if start.starts_with(one) { return true } }
+    start.is_empty()
 }
+
+priv const CODEX_INJECTED: [str; 9] = [
+    "# AGENTS.md instructions", "<environment_context>", "<user_instructions>", "<turn_aborted>", "<user_action>", "<skill>",
+    "<guardian_", "<no retained transcript", "<node_repl_review_evidence>",
+]
 
 /// Codex sometimes sends an answer to the model's history but completes no item for it. Each answer
 /// comes with its item ID and the number of prompts before it. An item repeats an answer when it has
@@ -310,16 +316,17 @@ priv fn recover(mut s: store.Store, mut scan: Scan, source_id: str, root: str, f
             scan.gap(text(row[0])?, .Foreign)
             continue
         }
-        if folders.seen.contains(id) { continue }
-        if text(row[0])? != id {
-            scan.gap(text(row[0])?, .Malformed)
-            continue
-        }
+        let thread = text(row[0])?
+        if folders.seen.contains(thread) { continue }
         let .Some(path) = within(root, recorded)? else {
             scan.gap(id, .Foreign)
             continue
         }
         if below_any(path, folders.excluded) { continue }
+        if thread != id {
+            scan.gap(thread, .Malformed)
+            continue
+        }
         if below_any(path, folders.blocked) {
             scan.gap(id, .Foreign)
             continue

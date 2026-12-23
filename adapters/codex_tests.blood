@@ -294,6 +294,12 @@ test "a restored thread gives way only to a rollout that reaches as far" {
             put(path, "${live()}${asked(6, "i5", "And backups?")}")?
             assert scan_home(mut s, home, Options {})? == Scan { changed: 1 }
             assert only(turns(mut s)?, "1/").len() == 4
+            let grown = "${live()}${asked(6, "i5", "And backups?")}"
+            put(path, "$grown${item(7, "{\"type\":\"FunctionCallOutput\",\"id\":\"i6\"}")}")?
+            assert scan_home(mut s, home, Options {})? == Scan { changed: 1 }
+            forget_cursor(mut s, LIVE)?
+            put(path, grown)?
+            assert scan_home(mut s, home, Options {})? == Scan { gaps: [Gap { session: LIVE, reason: .Shrunk }] }
         }?
     }
 }
@@ -336,13 +342,13 @@ test "a rollout without prompts does not replace recovered ones" {
 test "finds a prompt that Codex only sent to the model" {
     provide { sqlite.Native, std.sys.Host } {
         with_home() { mut s, home =>
-            let talk = "${sent_as(1, "user", "# AGENTS.md instructions for /demo")}${sent_as(2, "user", "<environment_context>")}${sent_as(3, "user", "Check it")}${sent_as(4, "assistant", "Done.")}"
+            let talk = "${sent_as(1, "user", "# AGENTS.md instructions for /demo")}${sent_as(2, "user", "<environment_context>")}${sent_as(3, "user", "<b>Check it</b>")}${sent_as(4, "assistant", "Done.")}"
             put(rollout(home, CHILD), "${meta(CHILD, ",\"thread_source\":\"subagent\"")}$talk")?
             put(rollout(home, LIVE), "${meta(LIVE, "")}$talk")?
             assert scan_home(mut s, home, Options {})? == Scan { changed: 2 }
             assert turns(mut s)? == [
-                "1/assistant/original/native/Done.", "1/user/unknown/native/Check it",
-                "2/assistant/original/native/Done.", "2/user/synthetic/native/Check it",
+                "1/assistant/original/native/Done.", "1/user/unknown/native/<b>Check it</b>",
+                "2/assistant/original/native/Done.", "2/user/synthetic/native/<b>Check it</b>",
             ]
         }?
     }
@@ -354,6 +360,9 @@ test "recovery refuses a thread whose rollout has another ID" {
             change("$home/state_5.sqlite", "UPDATE threads SET rollout_path = replace(rollout_path, '000000000001.jsonl', '000000000009.jsonl') WHERE id LIKE '%1'")?
             assert scan_home(mut s, home, Options { recover: true })?.gaps == [Gap { session: LIVE, reason: .Malformed }]
             assert only(turns(mut s)?, "9/") == []
+            let other = LIVE.replace("000000000001", "000000000009")
+            put(rollout(home, other), "${meta(other, "")}${asked(2, "i1", "Mine")}")?
+            assert scan_home(mut s, home, Options { recover: true })?.gaps == [Gap { session: LIVE, reason: .Malformed }]
         }?
     }
 }
