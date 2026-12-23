@@ -1,15 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>uinaf/.github:renovate-config"],
-  "packageRules": [
-    {
-      "description": "Blood patch and minor releases open at once and merge after checks",
-      "matchPackageNames": ["anomalyco/blood", "github:anomalyco/blood"],
-      "matchUpdateTypes": ["patch", "minor"],
-      "groupName": "blood",
-      "minimumReleaseAge": null,
-      "schedule": ["at any time"],
-      "automerge": true
-    }
-  ]
+  "extends": ["github>uinaf/.github:renovate-config"]
 }
