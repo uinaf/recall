@@ -235,12 +235,13 @@ jobs:
       - name: Publish
         id: publish
         run: |
+          main=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
           if tagged=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha 2>/dev/null); then
             if [ "$tagged" != "$GITHUB_SHA" ]; then
               echo "a newer run released $TAG"
               exit 0
             fi
-          elif [ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]; then
+          elif [ "$main" != "$GITHUB_SHA" ]; then
             echo "main moved on, so a newer run releases this commit"
             exit 0
           else
