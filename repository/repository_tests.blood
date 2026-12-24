@@ -8,7 +8,7 @@ test "names a remote by host and path" {
         ("https://me:p@ss@git.example/Demo/App?token=x#y", "git.example/Demo/App"), ("https://git.example:8443/demo/app", "git.example:8443/demo/app"),
         ("ssh://git@git.example:2222/demo/app.git", "git.example:2222/demo/app"), ("work:demo/app", "work/demo/app"), ("https://local:8443/demo/app", "local:8443/demo/app"), ("https://local:/demo/app", "local/demo/app"), (" https://a.b/c/d/e.git ", "a.b/c/d/e"),
     ] { std.test.assert_eq(url, name_of(url), .Some(name.clone())) }
-    for url in ["", "/srv/app.git", "../app", "file:///srv/app", "C:\\app", "https://", "https://github.com/", "https://github.com/.git", "git@github.com:", "https://a b/c", "./a:b", "app"] {
+    for url in ["", "/srv/app.git", "../app", "file:///srv/app", "C:\\app", "https://", "https://github.com/", "https://github.com/.git", "git@github.com:", "https://a b/c", "./a:b", "app", "x://local::/srv/app", "x://me@LOCAL::/srv/app", "x://local:::/srv/app"] {
         std.test.assert_eq(url, name_of(url), .None)
     }
 }

@@ -393,6 +393,16 @@ priv fn private_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     }
 }
 
+/// Closes a folder that others can open. A disk without file modes refuses, and that stops no run.
+priv fn keep_private(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        if std.sys.Fs.stat(dir)?.mode % 64 == 0 { return }
+        let fd = std.sys.Fs.open(dir, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0o700)?
+    } catch { _ => std.sys.Stdio.eprintln("others may be able to open $dir: its mode cannot change") }
+}
+
 /// How long a run waits for another one: longer than a first run over years of history should take, and
 /// short enough that a stuck run gets reported.
 priv const PATIENCE: std.time.Duration = std.time.Duration { ns: 600000000000 }
@@ -404,6 +414,8 @@ priv const PAUSE: std.time.Duration = std.time.Duration { ns: 200000000 }
 fn claim(dir: str) -> std.os.Fd from {} needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/index.lock"), .ReadWriteCreateNoFollow, 0o600)?
     errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o600) ?? ()
+    keep_private(dir)
     let start = std.sys.Clock.now()
     let told = false
     loop {

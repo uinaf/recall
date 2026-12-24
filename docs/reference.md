@@ -43,6 +43,8 @@ If one agent runs inside another, Recall leaves out both conversations. A fork i
 echo 'index local' | env -u CLAUDE_CODE_SESSION_ID recall search --workspace ~/acme
 ```
 
+Folders keep results relevant and are no access control. Anyone who can run Recall as you can name any folder, and the Git files in a folder say which repository it is.
+
 A second `recall index` waits up to 10 minutes for the first one. Lookups never wait and never write.
 
 ## Errors
@@ -80,9 +82,14 @@ recall restore ~/recall-archives/recall-000001.jsonl --to ~/.local/share/recall
 recall index
 ```
 
+## Skipped transcripts
+
+A transcript of more than 1 GiB is not read. `recall doctor` lists it as `unreadable`.
+
 ## Archives
 
 - An archive is one checked JSONL file with everything in the index. `recall verify FILE` checks it.
+- The check finds damage, not forgery. Restore only an archive that you made, because its text becomes your history.
 - Export keeps the newest two archives. It removes an older one only when the newest has every conversation in it with at least as many messages, and never removes a damaged one.
 - Restore only fills a new index.
 - Recall reads archives from older versions. An older Recall refuses an archive from a newer one.

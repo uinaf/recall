@@ -239,10 +239,13 @@ priv fn next_line(src: [u8], mut at: u64) -> Option<std.json.Cursor> fails { std
     .Some(json)
 }
 
-/// The bytes of `path`, or `None` when it cannot be read or was replaced meanwhile.
+/// The longest transcript that is read, also after Codex compressed it.
+priv const MAX_TRANSCRIPT: u64 = 1073741824
+
+/// The bytes of `path`, or `None` when it cannot be read, is too long or was replaced meanwhile.
 priv fn read_whole(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let first = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
-    if first.kind != .File { return .None }
+    if first.kind != .File || first.len > MAX_TRANSCRIPT { return .None }
     let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
     let last = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
     if grew(first, last) { .Some(bytes) } else { .None }

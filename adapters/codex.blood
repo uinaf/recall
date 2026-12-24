@@ -4,7 +4,6 @@ namespace adapters
 priv const ROLLOUT_READER: str = "rollout-5"
 priv const HISTORY_READER: str = "history-2"
 
-priv const MAX_ROLLOUT: u64 = 1073741824
 priv const FOLDERS: [str; 2] = ["sessions", "archived_sessions"]
 
 /// What the rollout folders hold. Recovery must leave every thread in `seen` alone.
@@ -129,7 +128,7 @@ priv fn preferred(files: [Transcript]) -> Option<Transcript> {
 /// The thread in a rollout, which Codex may have compressed.
 priv fn read_rollout(bytes: [u8], source_id: str, file: Transcript) -> (store.Session, Vec<store.Message>) fails { std.json.Bad, Refusal } {
     if !file.path.ends_with(".zst") { return parse_rollout(bytes, source_id, file.id)? }
-    let plain = std.compress.zstd.decompress(bytes, MAX_ROLLOUT) catch { _ => fail Refusal.BadRecord }
+    let plain = std.compress.zstd.decompress(bytes, MAX_TRANSCRIPT) catch { _ => fail Refusal.BadRecord }
     parse_rollout(plain, source_id, file.id)?
 }
 
