@@ -182,6 +182,21 @@ test "hides a secret of one reply in all replies, on every page" {
     }
 }
 
+test "hides in one reply what another of the same turn calls a secret" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            answer(mut s, ["The password is hunter2.", "Reading.", "Log in with hunter2 now."])?
+            assert read(mut s, demo(false), ASKED, .Reply)?.excerpt == Excerpt { text: "Log in with [hidden] now.", replies: .Some(3) }
+            change(mut s, "UPDATE messages SET partial = 1 WHERE id = 'extra-0'", [])?
+            change(mut s, "UPDATE messages SET session_id = (SELECT session_id FROM messages WHERE id = ?1), ordinal = 99 WHERE id = ?2", [.Text(ASKED), .Text(LAST)])?
+            assert read(mut s, demo(false), LAST, .Before)?.excerpt == Excerpt { text: "Log in with [hidden] now." }
+            assert read(mut s, demo(false), LAST, .Before, 12)?.excerpt.text == "[hidden] now."
+            change(mut s, "UPDATE messages SET role = 'user' WHERE id = 'extra-1'", [])?
+            assert read(mut s, demo(false), LAST, .Before)?.excerpt == Excerpt { text: "Log in with hunter2 now." }
+        }?
+    }
+}
+
 test "a read names the prompt's session, source and date, as a search does" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>

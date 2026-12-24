@@ -245,24 +245,22 @@ priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -
     let said = match part {
         .Prompt => found,
         .Before => s.ask("""
-SELECT body, partial FROM messages WHERE session_id = ? AND role = 'assistant' AND body != '' AND ordinal < ?
-ORDER BY ordinal DESC LIMIT 1
+SELECT body, partial FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal < ?2
+  AND ordinal > coalesce((SELECT max(ordinal) FROM messages WHERE session_id = ?1 AND $STARTS
+    AND ordinal < (SELECT max(ordinal) FROM messages WHERE session_id = ?1 AND role = 'assistant' AND body != '' AND ordinal < ?2)), -1)
+ORDER BY ordinal
 """, place)?,
-        .Reply => s.ask("SELECT r.body, r.partial $ANSWERED ORDER BY r.ordinal DESC LIMIT 1", place)?,
-        .Replies => s.ask("SELECT r.body, r.partial $ANSWERED ORDER BY r.ordinal", place)?,
+        .Reply | .Replies => s.ask("SELECT r.body, r.partial $ANSWERED ORDER BY r.ordinal", place)?,
     }
     if said.is_empty() { fail .NoReply }
     let bodies: Vec<str> = []
+    for row in said { bodies.push(text(row[0])?) }
+    let (whole, places) = masked_parts(bodies)
+    let first = if part == .Replies { 0 } else { said.len() - 1 }
+    let (shown, truncated) = cut(whole[places[first].from..places[said.len() - 1].to].clone(), from, contract.EXCERPT_CHARS)
     let partial = false
-    for row in said {
-        bodies.push(text(row[0])?)
-        if row[1] == .Int(1) { partial = true }
-    }
-    let (shown, truncated) = cut(masked_all(bodies), from, contract.EXCERPT_CHARS)
-    let replies: Option<u64> = .None
-    if part == .Reply || part == .Replies {
-        if s.ask("SELECT count(*) $ANSWERED", place)?[0][0] is .Int(n) && n > 1 { replies = .Some(n.to_u64()) }
-    }
+    for row in said[first..] { if row[1] == .Int(1) { partial = true } }
+    let replies: Option<u64> = if (part == .Reply || part == .Replies) && said.len() > 1 { .Some(said.len()) } else { .None }
     let prompt = found[0]
     Passage {
         session: text(prompt[4])?, source: text(prompt[5])?, date: moment(prompt[6]),
