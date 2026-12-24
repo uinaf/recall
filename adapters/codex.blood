@@ -209,10 +209,10 @@ priv fn parse_rollout(src: [u8], source_id: str, id: str) -> (store.Session, Vec
 /// Codex says what each part is, and only the text can tell where it does not.
 priv fn written(message: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
     let parts: Vec<str> = []
-    if message.opt_field("content")? is .Some(content) { while content.next_elem()? is .Some(part) { parts.push(part.opt_str("text")? ?? "") } } else { parts.push(message.str_or("text", "")?) }
+    if message.opt_field("content")? is .Some(content) { let rest = content; while rest.next_elem()? is .Some(part) { parts.push(part.opt_str("text")? ?? "") } } else { parts.push(message.str_or("text", "")?) }
     let kinds: Vec<str> = []
     if message.opt_field("internal_chat_message_metadata_passthrough")? is .Some(more) {
-        if more.opt_field("content_item_kinds")? is .Some(list) { while list.next_elem()? is .Some(kind) { kinds.push(kind.as_str()?) } }
+        if more.opt_field("content_item_kinds")? is .Some(list) { let rest = list; while rest.next_elem()? is .Some(kind) { kinds.push(kind.as_str()?) } }
     }
     let out: Vec<str> = []
     for i in 0..parts.len() {
