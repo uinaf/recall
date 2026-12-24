@@ -15,7 +15,7 @@ From the repository root:
 mise run privacy
 ```
 
-It builds a development binary and drives it. Pass: exit 0 and `all 60 checks passed`. Exit 1 is a failed check, listed as `FAIL`. Exit 2 is a broken run, which proves nothing.
+It builds a development binary and drives it. Pass: exit 0 and `all 60 checks passed`. Exit 1 is a failed check, listed as `FAIL`. Exit 2 is a broken run, which proves nothing. `mise run verify` includes it.
 
 To drive another binary, such as a release:
 
@@ -59,7 +59,7 @@ After you add or rename a check, run `red.sh --write` and review the changed lis
 | --- | --- | --- | --- |
 | Local, development build | `a2565e2` | 60 of 60 | Synthetic transcripts for Codex, Claude Code and OpenCode |
 | Local, published macOS binary | v0.7.3 | 60 of 60 | The same |
-| Linux | none | not run | |
+| CI on Linux, development build | each pull request | must be 60 of 60 | The same |
 
 ## Scope
 
