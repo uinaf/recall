@@ -121,10 +121,10 @@ test "an excerpt hides what a read of all replies hides" {
             let hit = search(mut s, demo(false), "harbour log")?.replies.results[0].clone()
             assert (hit.excerpt, hit.from) == ("Log in to the harbour with [hidden] now.", .Some(26))
             answer(mut s, ["Now the password:", "correct horse harbour lights"])?
-            let split = search(mut s, demo(false), "harbour lights")?.replies.results[0].clone()
-            let from = split.from ?? 0
-            assert split.excerpt == "[hidden]"
-            assert read(mut s, demo(false), ASKED, .Replies, from)?.excerpt.text == "[hidden]"
+            assert said(mut s, demo(false), "harbour lights")? == []
+            answer(mut s, ["password: harbour lights", "The harbour lights need more words."])?
+            let shown = search(mut s, demo(false), "harbour lights")?.replies.results
+            assert shown.len() == 1 && shown[0].excerpt == "The harbour lights need more words."
         }?
     }
 }
@@ -170,9 +170,10 @@ test "a read from any hit starts at the message that matches" (seed: u64) {
                 }
                 answer(mut s, bodies)?
                 let hits = search(mut s, demo(false), "harbour lights")?.replies.results
+                let all = whole(mut s, ASKED)?
+                if hits.is_empty() { assert !all.contains("harbour lights"); continue }
                 assert hits.len() == 1 && hits[0].id == ASKED
                 let from = hits[0].from ?? 0
-                let all = whole(mut s, ASKED)?
                 let page = read(mut s, demo(false), ASKED, .Replies, from)?.excerpt.text
                 assert page.starts_with("${MARKS[target]} harbour lights") || page.starts_with(HIDDEN)
                 assert page == cut(all, from, contract.EXCERPT_CHARS).0

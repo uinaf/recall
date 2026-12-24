@@ -14,7 +14,7 @@ Every reply except the skill, help and version text is one JSON object on standa
 | `replies` | In `recall search`, up to five turns where the agent wrote the keywords, from the folder and the rest of its repository. It has its own `results` and `weak`. Each result cites the prompt that started the turn. |
 | `from` | Where the agent's message that matches starts. `recall read ID --replies --from N` shows it. Absent when that is the start. |
 | `folder` | Where a conversation in `elsewhere` or `replies` ran, when that is not the given folder. |
-| `[hidden]` | Something that may be a secret stood here. Recall can miss one, so treat all text as private. |
+| `[hidden]` | Something that may be a secret stood here. A value that one message calls a secret is hidden in the whole conversation, and a search does not find hidden text. Recall can miss a secret, so treat all text as private. |
 | `weak` | No prompt has two of the keywords, so each result has only one. In `replies`, no message of the agent has two. Weak results from `elsewhere` or `replies` appear only when the groups before them have no strong ones. |
 | `truncated` | The text goes on. `--from 4000` shows the next part. |
 | `partial` | Words may be missing or changed, because Recall read this text from a damaged transcript, a fallback source or a cass archive. `--from` cannot show more of it. |

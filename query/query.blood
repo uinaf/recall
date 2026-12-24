@@ -165,32 +165,68 @@ INSERT INTO temp.$table(rowid, body) SELECT key, body FROM (
 }
 
 priv fn ranked(mut s: store.Store, table: str, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
-    let out: Vec<contract.Reference> = []
-    for row in s.ask("""
-SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, p.body
+    best(mut s, """
+SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, p.body, m.session_id
 FROM temp.$table p JOIN messages m ON m.key = p.rowid JOIN sessions s ON s.id = m.session_id
 JOIN sources x ON x.id = s.source_id
-WHERE $table MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id LIMIT ?
-""", [.Text(expression.clone()), .Int(contract.MAX_RESULTS.to_i64())])? {
-        out.push(contract.Reference {
+WHERE $table MATCH ? ORDER BY p.rank, m.time_ms DESC, m.id
+""", expression) { mut s, row =>
+        let shown = masked_parts([text(row[5])?], secrets(mut s, row[6])?).0
+        let .Some(excerpt) = passage(mut s, shown, expression)? else { return .None }
+        .Some(contract.Reference {
             id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
             index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
             date: moment(row[4]),
-            excerpt: passage(mut s, masked(text(row[5])?), expression)?,
+            excerpt,
         })
+    }?
+}
+
+/// The first results that `show` makes of the rows of `sql`. A row whose match is hidden gives none, and
+/// the next one takes its place.
+priv fn best(mut s: store.Store, sql: str, expression: str, show: |mut store.Store, [sqlite.Value]| -> Option<contract.Reference> fails E) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, E } {
+    let out: Vec<contract.Reference> = []
+    let seen: u64 = 0
+    let size: u64 = contract.MAX_RESULTS
+    loop {
+        let rows = s.ask("$sql LIMIT ? OFFSET ?", [.Text(expression.clone()), .Int(size.to_i64()), .Int(seen.to_i64())])?
+        for row in rows {
+            if out.len() == contract.MAX_RESULTS { return out }
+            if show(mut s, row)? is .Some(r) { out.push(r.clone()) }
+        }
+        if out.len() == contract.MAX_RESULTS || rows.len() < size { return out }
+        seen += size
+        size *= 4
     }
+}
+
+/// What the messages of a session call a secret. One lookup reads a session only once.
+priv fn secrets(mut s: store.Store, session: sqlite.Value) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+    let _ = s.ask("CREATE TEMP TABLE IF NOT EXISTS secrets(session, value)", [])?
+    let kept = s.ask("SELECT value FROM temp.secrets WHERE session = ?", [session.clone()])?
+    let out: Vec<str> = []
+    if !kept.is_empty() {
+        for row in kept { if row[0] is .Text(value) { out.push(value.clone()) } }
+        return out
+    }
+    for row in s.ask("SELECT body FROM messages WHERE session_id = ? AND role IN ('user', 'assistant') AND body != '' ORDER BY ordinal", [session.clone()])? {
+        for value in secrets_in(text(row[0])?) { if !out.contains(value) { out.push(value.clone()) } }
+    }
+    let _ = s.ask("INSERT INTO temp.secrets VALUES (?, NULL)", [session.clone()])?
+    for value in out { let _ = s.ask("INSERT INTO temp.secrets VALUES (?, ?)", [session.clone(), .Text(value.clone())])? }
     out
 }
 
-/// The part of `shown` that matches `expression` best, or its start if the match is hidden. SQLite
-/// sees only the masked text, so an excerpt cannot start inside a secret.
-priv fn passage(mut s: store.Store, shown: str, expression: str) -> str needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
+/// The part of `shown` that matches `expression` best. SQLite sees only the masked text, so an excerpt
+/// cannot start inside a secret, and a search cannot confirm a guess of one.
+priv fn passage(mut s: store.Store, shown: str, expression: str) -> Option<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     let _ = s.ask("CREATE VIRTUAL TABLE IF NOT EXISTS temp.shown USING fts5(body, $TOKENIZER)", [])?
     let _ = s.ask("DELETE FROM temp.shown", [])?
     let _ = s.ask("INSERT INTO temp.shown(body) VALUES (?)", [.Text(shown.clone())])?
     let found = s.ask("SELECT snippet(shown, 0, '', '', '…', 32) FROM temp.shown WHERE shown MATCH ?", [.Text(expression.clone())])?
-    let line = one_line(if found.is_empty() { shown.clone() } else { text(found[0][0])? })
-    if cut(line, 0, contract.RESULT_CHARS).1 { "${cut(line, 0, contract.RESULT_CHARS - 1).0}…" } else { line }
+    if found.is_empty() { return .None }
+    let line = one_line(text(found[0][0])?)
+    .Some(if cut(line, 0, contract.RESULT_CHARS).1 { "${cut(line, 0, contract.RESULT_CHARS - 1).0}…" } else { line })
 }
 
 priv fn one_line(text: str) -> str {
@@ -255,7 +291,7 @@ ORDER BY ordinal
     if said.is_empty() { fail .NoReply }
     let bodies: Vec<str> = []
     for row in said { bodies.push(text(row[0])?) }
-    let (whole, places) = masked_parts(bodies)
+    let (whole, places) = masked_parts(bodies, secrets(mut s, place[0])?)
     let first = if part == .Replies { 0 } else { said.len() - 1 }
     let (shown, truncated) = cut(whole[places[first].from..places[said.len() - 1].to].clone(), from, contract.EXCERPT_CHARS)
     let partial = false

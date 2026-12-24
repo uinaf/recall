@@ -14,33 +14,35 @@ FROM (SELECT *, min(place) OVER (PARTITION BY $SAME) AS turn FROM (
 """, params)?
 }
 
-/// The prompts of the turns that match best, each with the best message of its turn.
+/// The prompts of the turns that match best, each with the best message of its turn whose match is not hidden.
 priv fn replied(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
-    let out: Vec<contract.Reference> = []
-    for row in s.ask("""
-SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, s.workspace, m.session_id, b.key
-FROM (SELECT key, prompt, rank AS score, row_number() OVER (PARTITION BY turn ORDER BY rank, copy, rowid) AS nth FROM temp.replies WHERE replies MATCH ?) b
+    let turns: Vec<sqlite.Value> = []
+    best(mut s, """
+SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, s.workspace, m.session_id, b.key, b.turn
+FROM (SELECT key, prompt, turn, copy, rowid AS nth, rank AS score FROM temp.replies WHERE replies MATCH ?) b
 JOIN messages m ON m.key = b.prompt JOIN sessions s ON s.id = m.session_id JOIN sources x ON x.id = s.source_id
-WHERE b.nth = 1 ORDER BY b.score, m.time_ms DESC, m.id LIMIT ?
-""", [.Text(expression.clone()), .Int(contract.MAX_RESULTS.to_i64())])? {
+ORDER BY b.score, m.time_ms DESC, b.copy, m.id, b.nth
+""", expression) { mut s, row =>
+        if turns.contains(row[8]) { return .None }
         let bodies: Vec<str> = []
         let hit: u64 = 0
         for r in s.ask("SELECT r.body, r.key $ANSWERED ORDER BY r.ordinal", [row[6].clone(), row[3].clone()])? {
             if r[1] == row[7] { hit = bodies.len() }
             bodies.push(text(r[0])?)
         }
-        let (shown, places) = masked_parts(bodies)
+        let (shown, places) = masked_parts(bodies, secrets(mut s, row[6])?)
+        let .Some(excerpt) = passage(mut s, shown[places[hit].from..places[hit].to].clone(), expression)? else { return .None }
+        turns.push(row[8].clone())
         let from: u64 = 0
         for _ in shown[..places[hit].from].chars() { from += 1 }
         let folder = text(row[5])?
-        out.push(contract.Reference {
+        .Some(contract.Reference {
             id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
             index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
             date: moment(row[4]),
-            excerpt: passage(mut s, shown[places[hit].from..places[hit].to].clone(), expression)?,
+            excerpt,
             folder: if folder == scope.workspaces.0 || folder == scope.workspaces.1 { .None } else { .Some(folder) },
             from: if from > 0 { .Some(from) } else { .None },
         })
-    }
-    out
+    }?
 }
