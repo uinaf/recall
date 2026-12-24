@@ -42,7 +42,7 @@ run = ["blood build --db .blood/probe --dev probe.main -o dist/probe", "dist/pro
 
 [tasks.verify]
 description = "Everything a pull request needs"
-depends = ["test", "smoke", "probe"]
+depends = ["test", "smoke", "privacy", "probe"]
 
 [tasks.build]
 description = "Build the optimized recall and try it as a user would"
