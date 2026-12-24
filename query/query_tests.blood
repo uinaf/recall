@@ -192,7 +192,39 @@ test "hides in one reply what another of the same turn calls a secret" {
             assert read(mut s, demo(false), LAST, .Before)?.excerpt == Excerpt { text: "Log in with [hidden] now." }
             assert read(mut s, demo(false), LAST, .Before, 12)?.excerpt.text == "[hidden] now."
             change(mut s, "UPDATE messages SET role = 'user' WHERE id = 'extra-1'", [])?
-            assert read(mut s, demo(false), LAST, .Before)?.excerpt == Excerpt { text: "Log in with hunter2 now." }
+            assert read(mut s, demo(false), LAST, .Before)?.excerpt == Excerpt { text: "Log in with [hidden] now." }
+        }?
+    }
+}
+
+test "hides everywhere in a conversation what one message calls a secret" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            let bodies = ["The harbour password is hunter2.", "Log in to the harbour with hunter2 now."]
+            for named in 0..2 {
+                say(mut s, ASKED, bodies[named])?
+                answer(mut s, [bodies[1 - named].clone(), "Harbour: hunter2 works."])?
+                change(mut s, "UPDATE messages SET role = 'user' WHERE id = 'extra-1'", [])?
+                let shown = [read(mut s, demo(false), ASKED, part)?.excerpt.text.clone() for part in [Part.Prompt, Part.Reply, Part.Replies]]
+                shown.push(read(mut s, demo(false), "extra-1", .Prompt)?.excerpt.text.clone())
+                shown.push(read(mut s, demo(false), "extra-1", .Before)?.excerpt.text.clone())
+                let found = search(mut s, demo(false), "harbour")?
+                assert found.here.results.len() == 2 && found.replies.results.len() == 1
+                for r in found.here.results { shown.push(r.excerpt.clone()) }
+                for r in found.replies.results { shown.push(r.excerpt.clone()) }
+                for text in shown { std.test.assert_eq(text, text.contains("[hidden]") && !text.contains("hunter2"), true) }
+                assert search(mut s, demo(false), "hunter2")? == Found { here: Matches { results: [] }, elsewhere: Matches { results: [] } }
+            }
+        }?
+    }
+}
+
+test "a hidden match leaves its place to the next one" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            for i in 0..30 { talk(mut s, "codex", "h$i", "", "password: harbour")? }
+            for i in 0..3 { talk(mut s, "codex", "t$i", "", "harbour ${"filler ".repeat(9 + i)}")? }
+            assert harbour(mut s, [])? == ["codex/t0", "codex/t1", "codex/t2"]
         }?
     }
 }
@@ -237,7 +269,8 @@ test "each result shows the part that matches, without secrets" {
                 assert shown.ends_with("…") != whole
             }
             say(mut s, LAST, "The harbour password is hunter2")?
-            for terms in ["harbour password", "hunter2"] { assert search(mut s, demo(false), terms)?.here.results[0].excerpt == "The harbour password is [hidden]" }
+            for terms in ["harbour password", "harbour password hunter2"] { assert search(mut s, demo(false), terms)?.here.results[0].excerpt == "The harbour password is [hidden]" }
+            for terms in ["hunter2", "hunter3", "hunter2 absent"] { assert search(mut s, demo(false), terms)? == Found { here: Matches { results: [] }, elsewhere: Matches { results: [] } } }
         }?
     }
 }
