@@ -30,7 +30,7 @@ In `recall read`:
 | --- | --- |
 | `excerpt` | Up to 4000 characters of the text. |
 | `truncated` | The text goes on. `--from 4000` shows the next part. |
-| `replies` | How many messages the agent wrote before the next prompt, when that is more than one. `--reply` shows the last one, `--replies` all of them in order with an empty line between two. |
+| `replies` | Only with `--reply` or `--replies`: how many messages the agent wrote before the next prompt, when that is more than one. `--reply` shows the last one, `--replies` all of them in order with an empty line between two. |
 | `partial` | Words may be missing or changed, because Recall read this text from a damaged transcript, a fallback source or a cass archive. `--from` cannot show more of it. |
 
 `session`, `source` and `date` always describe the prompt `ID`, also with `--reply`, `--replies` or `--before`.
@@ -50,7 +50,7 @@ A second `recall index` waits up to 10 minutes for the first one. Lookups never 
 ### Repositories
 
 - Two folders belong to one repository when their remotes have the same address. Recall takes `origin`, or the only remote. A fork is another repository.
-- Without a remote, only linked worktrees belong together.
+- Without a remote, or when its address is a path on this computer, only linked worktrees belong together.
 - A conversation belongs to the folder where it started, even if the agent changed folder later.
 - `recall index` saves the repository, so a conversation stays with it after its folder is gone. It cannot follow a repository that was renamed: use the old folder as `--workspace`.
 - Folders keep results relevant and are no access control. Anyone who can run Recall as you can name any folder, and the Git files in a folder say which repository it is.
