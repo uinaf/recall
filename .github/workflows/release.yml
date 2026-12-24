@@ -5,7 +5,7 @@ on:
     branches: [main]
   workflow_dispatch:
   pull_request:
-    paths: [packaging/**, .releaserc.json, .github/workflows/release.yml]
+    paths: [packaging/**, .github/workflows/release.yml]
 
 permissions: {}
 
@@ -20,27 +20,31 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
-      contents: write
+      contents: read
     outputs:
-      version: ${{ steps.next.outputs.new_release_version }}
+      version: ${{ steps.next.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: next
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          semantic_version: 26.0.3
-          dry_run: true
-          extra_plugins: |
-            @semantic-release/commit-analyzer@14.0.0
-            @semantic-release/release-notes-generator@15.0.1
-            @semantic-release/exec@8.0.1
-            @semantic-release/github@13.0.2
-            conventional-changelog-conventionalcommits@10.4.3
+          node-version: 26
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-fund --prefix packaging/plan
+      - id: next
+        run: node packaging/plan/plan.js
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          NOTES: ${{ runner.temp }}/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.next.outputs.version != ''
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   build:
     name: Build on ${{ matrix.runner }}
@@ -60,6 +64,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
       - run: packaging/stamp.sh "$VERSION"
         env:
           VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
@@ -86,14 +92,15 @@ jobs:
     env:
       ARCHIVE: recall-${{ needs.plan.outputs.version }}-macos-arm64
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-macos-26
           path: unsigned
-      - run: mkdir signed && tar -xzf "unsigned/$ARCHIVE.tar.gz" -C signed
+      - run: |
+          mkdir signed
+          tar -xzf "unsigned/$ARCHIVE.tar.gz" -C signed "$ARCHIVE"
+          test -d "signed/$ARCHIVE" && test ! -L "signed/$ARCHIVE"
+          test -f "signed/$ARCHIVE/recall" && test ! -L "signed/$ARCHIVE/recall"
       - uses: uinaf/.github/.github/actions/sign-macos@1bb8c8ed265917673a95294cd6b4bf0fa3f1bf2c # v4.3.3
         with:
           path: signed/${{ env.ARCHIVE }}/recall
@@ -103,7 +110,11 @@ jobs:
           notary-key-p8-base64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
           notary-key-id: ${{ vars.APPLE_NOTARY_API_KEY_ID }}
           notary-issuer-id: ${{ vars.APPLE_NOTARY_API_ISSUER_ID }}
-      - run: packaging/archive.sh "signed/$ARCHIVE"
+      - working-directory: signed
+        run: |
+          tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
+          rm -r "$ARCHIVE"
+          sha256sum "$ARCHIVE.tar.gz" >"$ARCHIVE.tar.gz.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-macos-26
@@ -140,15 +151,13 @@ jobs:
         env:
           TEAM_ID: ${{ needs.plan.outputs.version != '' && '54QY62678F' || '' }}
 
-  attest:
+  collect:
     needs: [plan, trial]
     if: ${{ !cancelled() && needs.trial.result == 'success' && needs.plan.outputs.version != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,6 +174,30 @@ jobs:
       - run: packaging/collect.sh "$VERSION" release
         env:
           VERSION: ${{ needs.plan.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collected
+          path: |
+            release/*.tar.gz
+            release/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The jobs from here on that can write or hold a secret run no code from the repository or npm.
+  attest:
+    needs: [plan, collect]
+    if: ${{ !cancelled() && needs.collect.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: collected
+          path: release
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release/*.tar.gz
@@ -177,56 +210,52 @@ jobs:
     permissions:
       attestations: read
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.plan.outputs.version }}
     outputs:
       published: ${{ steps.check.outputs.published }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-ubuntu-*
+          name: collected
           path: release
-          merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: signed-macos-26
-          path: release
+          name: notes
+          path: notes
       - name: Check the attestations
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           for archive in release/*.tar.gz; do
-            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            gh attestation verify "$archive" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
               --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
           done
-      - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
-        with:
-          semantic_version: 26.0.3
-          extra_plugins: |
-            @semantic-release/commit-analyzer@14.0.0
-            @semantic-release/release-notes-generator@15.0.1
-            @semantic-release/exec@8.0.1
-            @semantic-release/github@13.0.2
-            conventional-changelog-conventionalcommits@10.4.3
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Check the published release
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.plan.outputs.version }}
+      - name: Publish
+        id: publish
         run: |
-          tag=$(git ls-remote origin "refs/tags/$TAG")
-          if [ -z "$tag" ]; then
+          if tagged=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha 2>/dev/null); then
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "a newer run released $TAG"
+              exit 0
+            fi
+          elif [ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]; then
             echo "main moved on, so a newer run releases this commit"
             exit 0
+          else
+            gh release create "$TAG" release/*.tar.gz release/SHA256SUMS \
+              --target "$GITHUB_SHA" --title "$TAG" --notes-file notes/notes.md
           fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
+          echo done=true >>"$GITHUB_OUTPUT"
+      - name: Check the published release
+        id: check
+        if: steps.publish.outputs.done == 'true'
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .immutable)" = true
           mkdir published
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
+          gh release download "$TAG" --dir published
           cd published
           test "$(ls ./*.tar.gz | wc -l)" -eq 3
           sha256sum -c SHA256SUMS
@@ -234,23 +263,22 @@ jobs:
           echo published=true >>"$GITHUB_OUTPUT"
       - name: Explain how to recover
         if: failure()
-        env:
-          TAG: v${{ needs.plan.outputs.version }}
         run: |
-          echo "::error::Rerun the failed jobs. If $TAG has a tag but no published release, delete its draft and push a fix, which releases the next version."
+          echo "::error::Rerun the failed jobs, or push a fix, which releases again. Delete a draft of $TAG that is left over."
 
-  homebrew:
+  formula:
+    name: Test the formula
     needs: [plan, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true' }}
     runs-on: macos-26
     timeout-minutes: 15
-    environment:
-      name: release
-      deployment: false
     permissions:
+      attestations: read
       contents: read
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+    outputs:
+      changed: ${{ steps.formula.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -272,10 +300,24 @@ jobs:
             echo "$latest is newer, so the tap keeps it"
             exit 0
           fi
-          gh release download "v$VERSION" --pattern SHA256SUMS --dir release
+          gh release download "v$VERSION" --dir release
+          for archive in release/*.tar.gz; do
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+          done
+          (cd release && shasum -a 256 -c SHA256SUMS)
           packaging/formula.sh "$VERSION" release/SHA256SUMS >homebrew-tap/Formula/recall.rb
           git -C homebrew-tap add Formula/recall.rb
           git -C homebrew-tap diff --cached --quiet || echo changed=true >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.formula.outputs.changed == 'true'
+        with:
+          name: formula
+          path: homebrew-tap/Formula/recall.rb
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - name: Test the formula
         if: steps.formula.outputs.changed == 'true'
         env:
@@ -290,8 +332,34 @@ jobs:
           brew audit --strict --online --formula uinaf/rehearsal/recall
           brew install uinaf/rehearsal/recall
           brew test uinaf/rehearsal/recall
+
+  homebrew:
+    needs: [plan, formula]
+    if: ${{ !cancelled() && needs.formula.result == 'success' && needs.formula.outputs.changed == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: uinaf/homebrew-tap
+          path: homebrew-tap
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: homebrew-tap/Formula
+      - id: stage
+        run: |
+          git -C homebrew-tap add Formula/recall.rb
+          git -C homebrew-tap diff --cached --quiet || echo changed=true >>"$GITHUB_OUTPUT"
       - name: Push the formula
-        if: steps.formula.outputs.changed == 'true'
+        if: steps.stage.outputs.changed == 'true'
         uses: pgaskin/push-signed-commits@312f771c6b38ac85bb73e8e68ed947fd6e84cba8 # v1.3.0
         with:
           path: homebrew-tap
