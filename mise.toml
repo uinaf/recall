@@ -27,6 +27,14 @@ run = [
   "build/smoke.sh dist/dev/recall",
 ]
 
+[tasks.privacy]
+description = "Prove what a development build keeps private"
+depends = ["check"]
+run = [
+  "blood build --db .blood/privacy --dev recall.main -o dist/privacy/recall",
+  ".agents/skills/verify-privacy/scripts/drive.sh dist/privacy/recall",
+]
+
 [tasks.probe]
 description = "Kill SQLite while it writes"
 depends = ["check"]
@@ -34,7 +42,7 @@ run = ["blood build --db .blood/probe --dev probe.main -o dist/probe", "dist/pro
 
 [tasks.verify]
 description = "Everything a pull request needs"
-depends = ["test", "smoke", "probe"]
+depends = ["test", "smoke", "privacy", "probe"]
 
 [tasks.build]
 description = "Build the optimized recall and try it as a user would"

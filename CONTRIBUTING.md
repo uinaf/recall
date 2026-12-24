@@ -4,7 +4,7 @@ Use synthetic examples in issues and tests. Keep real transcripts, private paths
 
 ## Build
 
-Install [mise](https://mise.jdx.dev) and a C toolchain that meets [Blood's platform requirements](https://github.com/anomalyco/blood#get-started), then run:
+Install [mise](https://mise.jdx.dev), the `sqlite3` command and a C toolchain that meets [Blood's platform requirements](https://github.com/anomalyco/blood#get-started), then run:
 
 ```sh
 mise trust && mise install

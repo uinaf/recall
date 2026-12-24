@@ -1,0 +1,2 @@
+a commit, a link and a count stay readable
+a worktree finds its repository
