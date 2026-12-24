@@ -108,6 +108,16 @@ expect 0 "$(read_as "$linked" 4 'I will look.\n\nIt is kept.' | sed 's/}$/,"repl
 echo 'is kept' | run search --workspace "$home/link" | grep -q "\"replies\":{\"results\":\[{\"id\":\"$linked\".*\"from\":14}" || { echo "a search does not say where a reply starts" >&2; exit 1; }
 expect 0 "$(read_as "$linked" 4 "It is kept." | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --replies --from 14
 
+chmod 755 "$home/.local/share/recall"
+chmod 644 "$home/.local/share/recall"/index.*
+run index >/dev/null
+[ -z "$(find "$home/.local/share/recall" -perm +077 2>/dev/null || find "$home/.local/share/recall" -perm /077)" ] || { echo "an index that others can read stays open" >&2; exit 1; }
+chmod 755 "$home/.local/share/recall"
+: >"$home/.local/share/recall/mine"
+run index >/dev/null
+[ -n "$(find "$home/.local/share/recall" -prune -perm -055)" ] || { echo "index closes a folder with other files" >&2; exit 1; }
+rm "$home/.local/share/recall/mine"
+
 chmod -R a-w "$home/.local"
 expect 0 "$(read_as "$asked" 1 "Yes. Use SQLite.")" read "$asked" --workspace /demo --reply
 [ -n "$(find_id 'index local' /demo)" ] || { echo "a read-only folder blocks search" >&2; exit 1; }
@@ -221,6 +231,10 @@ while kill -0 "$waiting" 2>/dev/null; do
   sleep 0.1
 done
 [ "$(grep -o '"reason":"unreadable"' "$home/reply" | wc -l | tr -d ' ')" = 2 ] || { cat "$home/reply" >&2; exit 1; }
+
+mkdir -p "$home/huge/.claude/projects/demo"
+dd if=/dev/zero of="$home/huge/.claude/projects/demo/00000000-0000-4000-8000-000000000009.jsonl" bs=1 count=1 seek=1073741824 2>/dev/null
+env -i HOME="$home/huge" "$bin" index 2>/dev/null | grep -q '"reason":"unreadable"' || { echo "a transcript without a sane size is read" >&2; exit 1; }
 
 expect_at() { RECALL_AT=$1; shift; env -i HOME="$home" RECALL_HOME="$RECALL_AT" "$bin" "$@" 2>/dev/null || true; }
 [ "$(expect_at relative doctor)" = "$(refused_input bad_home)" ] || { echo "a relative RECALL_HOME is accepted" >&2; exit 1; }

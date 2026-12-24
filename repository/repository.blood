@@ -96,7 +96,7 @@ pub fn name_of(url: str) -> Option<str> {
     path = path.split("?")[0].split("#")[0].clone()
     path = std.text.trim_bytes(path, |c| c == '/').clone()
     path = std.text.trim_bytes(path.strip_suffix(".git") ?? path, |c| c == '/').clone()
-    if host.is_empty() || path.is_empty() { return .None }
+    if host.is_empty() || host.ends_with(":") || path.is_empty() { return .None }
     if host == "github.com" { path = std.text.ascii_lower_str(path) }
     .Some("$host/$path")
 }
