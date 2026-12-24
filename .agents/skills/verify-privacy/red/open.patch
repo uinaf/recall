@@ -1,0 +1,18 @@
+diff --git a/query/query.blood b/query/query.blood
+index 5b2653d..24ebfe6 100644
+--- a/query/query.blood
++++ b/query/query.blood
+@@ -61,3 +61,3 @@ WHERE m.role = 'user' AND (?1 OR (m.origin = 'original' AND s.origin = 'root'))
+ """
+-priv const HERE: str = "s.workspace IN (?2, ?3)"
++priv const HERE: str = "(1 OR s.workspace IN (?2, ?3))"
+ priv const ELSEWHERE: str = "s.repository IN (?4, ?5) AND s.workspace NOT IN (?2, ?3, '')"
+diff --git a/query/secret.blood b/query/secret.blood
+index 24c6b82..5d9e47d 100644
+--- a/query/secret.blood
++++ b/query/secret.blood
+@@ -121,3 +121,3 @@ priv fn find_secrets(text: str, offset: u64, mut out: Vec<Span>, mut values: Vec
+     named_values(text, bytes, mut spans, mut values)
+-    for s in spans { out.push(Span { from: s.from + offset, to: s.to + offset }) }
++    values.clear()
+ }

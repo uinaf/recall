@@ -1,0 +1,18 @@
+diff --git a/query/query.blood b/query/query.blood
+index 5b2653d..09b755f 100644
+--- a/query/query.blood
++++ b/query/query.blood
+@@ -62,3 +62,3 @@ WHERE m.role = 'user' AND (?1 OR (m.origin = 'original' AND s.origin = 'root'))
+ priv const HERE: str = "s.workspace IN (?2, ?3)"
+-priv const ELSEWHERE: str = "s.repository IN (?4, ?5) AND s.workspace NOT IN (?2, ?3, '')"
++priv const ELSEWHERE: str = "0 AND s.repository IN (?4, ?5) AND s.workspace NOT IN (?2, ?3, '')"
+ 
+diff --git a/query/secret.blood b/query/secret.blood
+index 24c6b82..c396efd 100644
+--- a/query/secret.blood
++++ b/query/secret.blood
+@@ -289,3 +289,3 @@ priv fn random_words(bytes: [u8], mut spans: Vec<Span>) {
+                 let part = i + run(bytes, i, std.text.is_ascii_alnum)
+-                if run(bytes, i, std.text.is_ascii_hexdigit) < part - i {
++                if part > i {
+                     for j in i + 1..part { if std.text.is_ascii_digit(bytes[j]) != std.text.is_ascii_digit(bytes[j - 1]) { changes += 1 } }

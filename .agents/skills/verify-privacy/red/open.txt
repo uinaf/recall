@@ -1,0 +1,57 @@
+codex: search-harbour hides the secret
+codex: search-lantern hides the secret
+codex: read-harbour-prompt hides the secret
+codex: read-harbour-replies hides the secret
+codex: read-harbour-reply hides the secret
+codex: read-lantern-before hides the secret
+codex: read-lantern-later-page hides the secret
+codex: read-lantern-prompt hides the secret
+codex: read-lantern-replies hides the secret
+codex: read-lantern-reply hides the secret
+codex: a right guess looks like a wrong one
+claude_code: search-harbour hides the secret
+claude_code: search-lantern hides the secret
+claude_code: read-harbour-prompt hides the secret
+claude_code: read-harbour-replies hides the secret
+claude_code: read-harbour-reply hides the secret
+claude_code: read-lantern-before hides the secret
+claude_code: read-lantern-later-page hides the secret
+claude_code: read-lantern-prompt hides the secret
+claude_code: read-lantern-replies hides the secret
+claude_code: read-lantern-reply hides the secret
+claude_code: a right guess looks like a wrong one
+opencode: search-harbour hides the secret
+opencode: search-lantern hides the secret
+opencode: read-harbour-prompt hides the secret
+opencode: read-harbour-replies hides the secret
+opencode: read-harbour-reply hides the secret
+opencode: read-lantern-before hides the secret
+opencode: read-lantern-later-page hides the secret
+opencode: read-lantern-prompt hides the secret
+opencode: read-lantern-replies hides the secret
+opencode: read-lantern-reply hides the secret
+opencode: a right guess looks like a wrong one
+form 1 is hidden
+form 2 is hidden
+form 3 is hidden
+form 4 is hidden
+form 5 is hidden
+form 6 is hidden
+form 7 is hidden
+form 8 is hidden
+a name that comes later hides what came before
+a worktree finds nothing of another repository
+another repository finds nothing
+another repository reads nothing
+a crafted remote finds nothing
+restored: search-harbour hides the secret
+restored: search-lantern hides the secret
+restored: read-harbour-prompt hides the secret
+restored: read-harbour-replies hides the secret
+restored: read-harbour-reply hides the secret
+restored: read-lantern-before hides the secret
+restored: read-lantern-later-page hides the secret
+restored: read-lantern-prompt hides the secret
+restored: read-lantern-replies hides the secret
+restored: read-lantern-reply hides the secret
+restored: a right guess looks like a wrong one
