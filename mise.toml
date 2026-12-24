@@ -1,5 +1,5 @@
 [tools]
-"github:anomalyco/blood" = "0.0.20"
+"github:anomalyco/blood" = "v0.0.21"
 
 [settings]
 lockfile = true
