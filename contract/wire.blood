@@ -25,12 +25,15 @@ pub struct Reference {
     pub excerpt: str
     /// Where the conversation ran. Present when that is not the given folder.
     @std.Json(omit_empty) pub folder: Option<str> = .None
+    /// For a match in what the agent said: how many characters of all replies of the turn come before
+    /// the message that matches. Absent when none do. The rest of the citation is about the prompt.
+    @std.Json(omit_empty) pub from: Option<u64> = .None
 }
 
-/// Matches from the rest of the repository. `weak` has the same meaning as in [[SearchReply]].
+/// Matches beside the prompts of the folder. `weak` has the same meaning as in [[SearchReply]].
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(deny_unknown_fields)
-pub struct Elsewhere {
+pub struct Group {
     pub results: Vec<Reference>
     @std.Json(omit_empty) pub weak: Option<bool> = .None
 }
@@ -45,7 +48,9 @@ pub struct SearchReply {
     /// Present when no prompt has two of the keywords, so that each result has only one.
     @std.Json(omit_empty) pub weak: Option<bool> = .None
     /// Present when other folders of the same repository have matches.
-    @std.Json(omit_empty) pub elsewhere: Option<Elsewhere> = .None
+    @std.Json(omit_empty) pub elsewhere: Option<Group> = .None
+    /// Present when the agent said the keywords, in the folder or in the rest of its repository.
+    @std.Json(omit_empty) pub replies: Option<Group> = .None
     @std.Json(omit_empty) pub snapshot: Option<str> = .None
 }
 
