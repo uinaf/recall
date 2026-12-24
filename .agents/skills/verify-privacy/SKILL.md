@@ -5,7 +5,7 @@ description: Drive the built recall binary to prove what it keeps private, as a 
 
 # Verify privacy
 
-An app check. It writes synthetic conversations, indexes them with the real binary, and looks at every reply that can show a secret or another repository's text.
+Index synthetic conversations with the real binary, then look at every reply that can show a secret or another repository's text.
 
 ## Run
 
@@ -15,7 +15,13 @@ From the repository root:
 mise run privacy
 ```
 
-It builds a development binary and drives it. Pass: exit 0 and `all 60 checks passed`. Exit 1 is a failed check, listed as `FAIL`. Exit 2 is a broken run, which proves nothing. `mise run verify` includes it.
+It builds a development binary and drives it. `mise run verify` includes it.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Pass. The last line is `all N checks passed`. |
+| 1 | A check failed. Its line starts with `FAIL`. |
+| 2 | The run is broken and proves nothing. Fix the run first. |
 
 To drive another binary, such as a release:
 
@@ -23,7 +29,7 @@ To drive another binary, such as a release:
 .agents/skills/verify-privacy/scripts/drive.sh "$(mise x github:uinaf/recall@VERSION -- sh -c 'command -v recall')" dist/verify-privacy/release
 ```
 
-- **Launch and seed:** each run makes a temporary home with its own index. Runs can go side by side with different evidence folders. Real history is never read.
+- **Launch and seed:** each run makes a temporary home with its own index. It never reads real history. Give runs that go side by side different evidence folders, the second argument of `drive.sh`.
 - **Doctor:** `version.txt` names the binary. The run stops with exit 2 unless its first `index` reply is `current`.
 - **Needs:** `sqlite3` and `git`.
 
@@ -33,7 +39,7 @@ To drive another binary, such as a release:
 .agents/skills/verify-privacy/scripts/red.sh
 ```
 
-It drives the current code, which must pass, then three broken variants, and compares the failed checks with the recorded lists. Pass: exit 0 and `each of the 60 checks fails on at least one variant`.
+It drives the current code, which must pass, then three broken variants, and compares the failed checks with the recorded lists. Pass: exit 0 and `each of the N checks fails on at least one variant`.
 
 | Variant | What is broken |
 | --- | --- |
@@ -45,7 +51,7 @@ After you add or rename a check, run `red.sh --write` and review the changed lis
 
 ## Features
 
-| Promise | Drive it |
+| Promise | How it is driven and proven |
 | --- | --- |
 | A secret that one message names is hidden in the whole conversation | [hide-secrets.md](features/hide-secrets.md) |
 | A folder sees only its own repository | [stay-in-repository.md](features/stay-in-repository.md) |
@@ -59,7 +65,7 @@ After you add or rename a check, run `red.sh --write` and review the changed lis
 | --- | --- | --- | --- |
 | Local, development build | `a2565e2` | 60 of 60 | Synthetic transcripts for Codex, Claude Code and OpenCode |
 | Local, published macOS binary | v0.7.3 | 60 of 60 | The same |
-| CI on Linux, development build | each pull request | must be 60 of 60 | The same |
+| CI on Linux, development build | each pull request | all must pass | The same |
 
 ## Scope
 

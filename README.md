@@ -37,7 +37,7 @@ gh attestation verify recall-VERSION-linux-x64.tar.gz --repo uinaf/recall
 
 ## Use
 
-Index your history once, then teach your agent to look things up:
+Index your history, then install the skill that teaches your agent to look things up:
 
 ```sh
 recall index
@@ -50,15 +50,15 @@ Now ask it:
 
 The agent finds your prompt, reads the reply, and cites the session and date. It
 looks only at conversations in the same repository, including its worktrees and
-other clones. When the index is
-behind, it runs `recall index` again, which takes a second or two.
+other clones. When the index is behind, it runs `recall index` again, which takes
+a second or two.
 
 `recall doctor` shows which agents the index covers, and `recall --help` lists
 every command.
 
 ## Back up
 
-Agents delete old transcripts. Recall keeps what it has read. Export it to an
+Agents delete old transcripts, but Recall keeps what it has read. Export it to an
 archive:
 
 ```sh
@@ -76,15 +76,14 @@ Coming from cass? `recall restore` also reads what `cass archive export` wrote.
 ## Privacy
 
 - Nothing leaves your machine. Recall makes no network calls.
-- Your agents' own files are only read.
-- Replies hide text that looks like a secret. The index and the archives
-  still hold it as plain text that only your user can read, so encrypt an archive
-  before you move it.
+- Recall reads your agents' files and never changes them.
+- Replies hide text that looks like a secret, but Recall can miss one.
+- The index and the archives hold everything as plain text that only your user
+  can read. Encrypt an archive before you move it.
 
 ## Links
 
 - [Replies, errors and recovery](docs/reference.md)
-- [Roadmap](https://github.com/uinaf/recall/issues/1)
 - [Contributing](CONTRIBUTING.md)
 - [Security](https://github.com/uinaf/recall/security/policy)
 - [MIT license](LICENSE)

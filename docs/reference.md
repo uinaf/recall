@@ -4,29 +4,58 @@ Every reply except the skill, help and version text is one JSON object on standa
 
 ## Replies
 
+In both `recall search` and `recall read`:
+
 | Field | Meaning |
 | --- | --- |
+| `session`, `source`, `date` | The conversation, the agent it ran in and the time of the prompt. |
 | `snapshot` | Anything newer than this time may be missing. With `unknown`, anything may be missing. |
-| `excerpt` | In `recall search`, the part of the prompt, or in `replies` of the agent's message, that matches best. In `recall read`, up to 4000 characters of the text. |
-| `session`, `source`, `date` | The conversation, the agent it ran in and the time of the prompt. In `recall read` they always describe the prompt `id`, also with `--reply`, `--replies` or `--before`. |
-| `replies` | In `recall read` with `--reply` or `--replies`, how many messages the agent wrote before the next prompt, when that is more than one. `--reply` shows the last one, `--replies` all of them in order with an empty line between two. |
-| `elsewhere` | Up to five more matches from other folders of the same repository, such as worktrees and clones. It has its own `results` and `weak`. |
-| `replies` | In `recall search`, up to five turns where the agent wrote the keywords, from the folder and the rest of its repository. It has its own `results` and `weak`. Each result cites the prompt that started the turn. |
-| `from` | Where the agent's message that matches starts. `recall read ID --replies --from N` shows it. Absent when that is the start. |
-| `folder` | Where a conversation in `elsewhere` or `replies` ran, when that is not the given folder. |
 | `[hidden]` | Something that may be a secret stood here. A value that one message calls a secret is hidden in the whole conversation, and a search does not find hidden text. Recall can miss a secret, so treat all text as private. |
-| `weak` | No prompt has two of the keywords, so each result has only one. In `replies`, no message of the agent has two. Weak results from `elsewhere` or `replies` appear only when the groups before them have no strong ones. |
-| `truncated` | The text goes on. `--from 4000` shows the next part. |
-| `partial` | Words may be missing or changed, because Recall read this text from a damaged transcript, a fallback source or a cass archive. `--from` cannot show more of it. |
-| `gaps` | In `recall export`, the number of conversations that Recall could not read. The archive has what the index knew before. |
 
-Search counts every message that the agent wrote after a prompt that you typed, also progress updates. It leaves out subagents and turns that no typed prompt started, unless you add `--all`. It never finds the answer to a slash command, because there is no prompt to cite.
+In `recall search`:
+
+| Field | Meaning |
+| --- | --- |
+| `results` | Up to five prompts from the folder, best match first. |
+| `elsewhere` | Up to five more from other folders of the same repository, such as worktrees and clones. |
+| `replies` | Up to five turns where the agent wrote the keywords, from the whole repository. Each result cites the prompt that started the turn. |
+| `excerpt` | The part of the prompt, or in `replies` of the agent's message, that matches best. |
+| `folder` | Where a conversation in `elsewhere` or `replies` ran, when that is not the given folder. |
+| `from` | Where the agent's message that matches starts. `recall read ID --replies --from N` shows it. Absent when that is the start. |
+| `weak` | No text in this group has two of the keywords, so each result has only one. `elsewhere` and `replies` show weak results only when the groups before them have no strong ones. |
+
+In `recall read`:
+
+| Field | Meaning |
+| --- | --- |
+| `excerpt` | Up to 4000 characters of the text. |
+| `truncated` | The text goes on. `--from 4000` shows the next part. |
+| `replies` | Only with `--reply` or `--replies`: how many messages the agent wrote before the next prompt, when that is more than one. `--reply` shows the last one, `--replies` all of them in order with an empty line between two. |
+| `partial` | Words may be missing or changed, because Recall read this text from a damaged transcript, a fallback source or a cass archive. `--from` cannot show more of it. |
+
+`session`, `source` and `date` always describe the prompt `ID`, also with `--reply`, `--replies` or `--before`.
+
+In `recall export`, `gaps` is the number of conversations that Recall could not read. The archive has what the index knew before.
 
 A reply from the agent can describe a change that never happened. Check the code.
 
-A conversation belongs to the folder where it started, even if the agent changed folder later.
+## What a search covers
 
-Two folders belong to one repository when their `origin` has the same address. A fork is another repository. Without a remote, only linked worktrees belong together. `recall index` saves this, so a conversation stays with its repository after its folder is gone. It cannot follow a repository that was renamed: use the old folder as `--workspace`.
+Search reads the prompts that you typed and every message that the agent wrote after them, also progress updates. Add `--all` to include subagents and turns that no typed prompt started. It never finds the answer to a slash command, because there is no prompt to cite.
+
+Recall skips a transcript of more than 1 GiB. `recall doctor` lists it as `unreadable`.
+
+A second `recall index` waits up to 10 minutes for the first one. Lookups never wait and never write.
+
+### Repositories
+
+- Two folders belong to one repository when their remotes have the same address. Recall takes `origin`, or the only remote. A fork is another repository.
+- Without a remote, or when its address is a path on this computer, only linked worktrees belong together.
+- A conversation belongs to the folder where it started, even if the agent changed folder later.
+- `recall index` saves the repository, so a conversation stays with it after its folder is gone. It cannot follow a repository that was renamed: use the old folder as `--workspace`.
+- Folders keep results relevant and are no access control. Anyone who can run Recall as you can name any folder, and the Git files in a folder say which repository it is.
+
+### The current conversation
 
 `recall search` leaves out the conversation that it runs in, with its subagents. The agent names that conversation in a variable:
 
@@ -37,15 +66,13 @@ Two folders belong to one repository when their `origin` has the same address. A
 | Codex | `CODEX_THREAD_ID` |
 | Antigravity | `ANTIGRAVITY_CONVERSATION_ID` |
 
-If one agent runs inside another, Recall leaves out both conversations. A fork is another conversation, so its copies of your prompts stay. An ID that is not in the index, such as that of a new subagent, changes nothing. `recall read` ignores these variables. To search the current conversation too, unset the variable:
+To search the current conversation too, unset the variable:
 
 ```sh
 echo 'index local' | env -u CLAUDE_CODE_SESSION_ID recall search --workspace ~/acme
 ```
 
-Folders keep results relevant and are no access control. Anyone who can run Recall as you can name any folder, and the Git files in a folder say which repository it is.
-
-A second `recall index` waits up to 10 minutes for the first one. Lookups never wait and never write.
+If one agent runs inside another, Recall leaves out both conversations. A fork is another conversation, so its copies of your prompts stay. An ID that is not in the index, such as that of a new subagent, changes nothing. `recall read` ignores these variables.
 
 ## Errors
 
@@ -64,7 +91,7 @@ An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","r
 | 7 | `busy` | Another run still writes. Try again later. |
 | 8 | `damaged` | The index is damaged. |
 
-`reason` is one of `unknown_command`, `bad_arguments`, `bad_workspace`, `bad_home`, `no_keywords`, `too_many_keywords`, `input_too_long`, `not_text`, `not_found` or `in_use`. Only the first two print the usage on standard error.
+[`Fault`](../contract/wire.blood) lists each `reason`. For `unknown_command` and `bad_arguments`, standard error also has the usage.
 
 ## Recover a damaged index
 
@@ -82,10 +109,6 @@ recall restore ~/recall-archives/recall-000001.jsonl --to ~/.local/share/recall
 recall index
 ```
 
-## Skipped transcripts
-
-A transcript of more than 1 GiB is not read. `recall doctor` lists it as `unreadable`.
-
 ## Archives
 
 - An archive is one checked JSONL file with everything in the index. `recall verify FILE` checks it.
@@ -97,4 +120,4 @@ A transcript of more than 1 GiB is not read. `recall doctor` lists it as `unread
 
 ## Where the index lives
 
-In `RECALL_HOME`, or else in `recall` below `XDG_DATA_HOME`, which is `~/.local/share` by default.
+In `RECALL_HOME`, or else in `recall` below `XDG_DATA_HOME`. The default is `~/.local/share/recall`.
