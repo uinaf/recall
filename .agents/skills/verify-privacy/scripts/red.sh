@@ -6,7 +6,6 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$here/../../.." && pwd)
 cd "$root"
-[ -s dist/verify-privacy/run/result.txt ] || { echo "run drive.sh first" >&2; exit 2; }
 blood=$(mise which blood)
 tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
@@ -23,6 +22,9 @@ try() {
 }
 mode=${1:-}
 
+mise run privacy >"$tree/log" 2>&1 || { cat "$tree/log" >&2; echo "the current code does not pass" >&2; exit 2; }
+sed 's/^ok //' dist/verify-privacy/run/result.txt | sort >"$tree/all"
+
 try v0.7.0 "$(mise x github:uinaf/recall@0.7.0 -- sh -c 'command -v recall')"
 for name in open closed; do
   mkdir "$tree/$name"
@@ -37,7 +39,6 @@ for name in open closed; do
   try "$name" "$tree/$name/recall"
 done
 
-sed 's/^[A-Za-z]* //' dist/verify-privacy/run/result.txt | sort >"$tree/all"
 cat "$here"/red/*.txt | sort -u | comm -23 "$tree/all" - >"$tree/never"
 [ ! -s "$tree/never" ] || { cat "$tree/never"; echo "these checks were never seen to fail" >&2; exit 1; }
 echo "each of the $(wc -l <"$tree/all" | tr -d ' ') checks fails on at least one variant"

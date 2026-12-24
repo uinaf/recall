@@ -29,13 +29,11 @@ To drive another binary, such as a release:
 
 ## Red
 
-After a green run:
-
 ```sh
 .agents/skills/verify-privacy/scripts/red.sh
 ```
 
-It drives three broken variants and compares the failed checks with the recorded lists. Pass: exit 0 and `each of the 60 checks fails on at least one variant`.
+It drives the current code, which must pass, then three broken variants, and compares the failed checks with the recorded lists. Pass: exit 0 and `each of the 60 checks fails on at least one variant`.
 
 | Variant | What is broken |
 | --- | --- |
