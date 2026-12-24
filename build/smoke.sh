@@ -112,6 +112,11 @@ chmod 755 "$home/.local/share/recall"
 chmod 644 "$home/.local/share/recall"/index.*
 run index >/dev/null
 [ -z "$(find "$home/.local/share/recall" -perm +077 2>/dev/null || find "$home/.local/share/recall" -perm /077)" ] || { echo "an index that others can read stays open" >&2; exit 1; }
+chmod 755 "$home/.local/share/recall"
+: >"$home/.local/share/recall/mine"
+run index >/dev/null
+[ -n "$(find "$home/.local/share/recall" -prune -perm -055)" ] || { echo "index closes a folder with other files" >&2; exit 1; }
+rm "$home/.local/share/recall/mine"
 
 chmod -R a-w "$home/.local"
 expect 0 "$(read_as "$asked" 1 "Yes. Use SQLite.")" read "$asked" --workspace /demo --reply

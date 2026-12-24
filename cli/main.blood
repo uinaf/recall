@@ -393,10 +393,11 @@ priv fn private_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     }
 }
 
-/// Closes a folder that others can open. A disk without file modes refuses, and that stops no run.
+/// Closes a folder that others can open, unless it also holds files of something else. A disk without file modes refuses, and that stops no run.
 priv fn keep_private(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
     try {
         if std.sys.Fs.stat(dir)?.mode % 64 == 0 { return }
+        for entry in std.sys.Fs.list(dir)? { if !entry.name.starts_with("index.") { return } }
         let fd = std.sys.Fs.open(dir, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.set_file_mode(fd, 0o700)?
