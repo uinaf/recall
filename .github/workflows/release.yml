@@ -267,6 +267,21 @@ jobs:
         run: |
           echo "::error::Rerun the failed jobs, or push a fix, which releases again. Delete a draft of $TAG that is left over."
 
+  inspect:
+    needs: [plan, publish]
+    if: ${{ needs.publish.outputs.published == 'true' }}
+    permissions:
+      contents: read
+      attestations: read
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@82e9a847f97d53512355f9bd388a7eebac204ee5 # v4.6.0
+    with:
+      tag: v${{ needs.plan.outputs.version }}
+      checksums: SHA256SUMS
+      archives: |
+        recall-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
+        recall-${{ needs.plan.outputs.version }}-linux-x64.tar.gz
+        recall-${{ needs.plan.outputs.version }}-macos-arm64.tar.gz
+
   formula:
     name: Test the formula
     needs: [plan, publish]
