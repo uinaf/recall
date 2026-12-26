@@ -16,3 +16,10 @@ dist/recall --version
 ## Pull requests
 
 Use a [Conventional Commits](https://www.conventionalcommits.org) title.
+
+## Releases
+
+Run [Release](.github/workflows/release.yml) manually to rehearse installation
+without signing or publishing. Only pushes to `main` can publish.
+If publication stops, follow the [shared recovery steps](https://github.com/uinaf/.github#publish-cli-archives)
+with the original run.
