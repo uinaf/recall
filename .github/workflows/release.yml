@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.17
+          version: 2026.12.18
       - run: packaging/stamp.sh "$VERSION"
         env:
           VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
@@ -76,7 +76,7 @@ jobs:
           tar -xzf "unsigned/$ARCHIVE.tar.gz" -C signed "$ARCHIVE"
           test -d "signed/$ARCHIVE" && test ! -L "signed/$ARCHIVE"
           test -f "signed/$ARCHIVE/recall" && test ! -L "signed/$ARCHIVE/recall"
-      - uses: uinaf/.github/.github/actions/sign-macos@b1d7cc97216b9a82a340a63c0d33792ccd8108db # v4.5.0
+      - uses: uinaf/.github/.github/actions/sign-macos@60ac220776f17addfa0ba98385b4103ae91c3ce2 # v4.12.0
         with:
           path: signed/${{ env.ARCHIVE }}/recall
           identifier: dev.uinaf.recall
