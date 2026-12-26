@@ -2,4 +2,3 @@
 dist/
 native/vendor/
 package.lock
-node_modules/
