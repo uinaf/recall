@@ -1,0 +1,101 @@
+namespace probe
+
+const SEED: u64 = 114
+
+struct Client { bin: str, home: str, index: str, calls: u64 = 0, caller: u64 = 91 }
+
+fn digest(bytes: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(bytes)
+    let hex = ""
+    std.enc.push_hex_in(mut hex, hash.finish(), 32, .Lower)
+    hex
+}
+
+fn thread(n: u64) -> str {
+    let digits = "$n"
+    "00000000-0000-4000-8000-${"000000000000"[digits.len()..]}$digits"
+}
+
+fn folder(home: str, away: bool) -> str { if away { "$home/work/other" } else { "$home/work/here" } }
+
+fn prepare(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in [folder(home, false), folder(home, true), "$home/work/.git", "$home/.codex/sessions"] {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    std.sys.write_text("$home/work/.git/HEAD", "ref: refs/heads/main\n")?
+    std.sys.write_text("$home/work/.git/config", "[core]\n\tbare = false\n")?
+}
+
+struct Talk {
+    n: u64
+    prompt: str
+    replies: Vec<str> = []
+    away: bool = false
+    parent: u64 = 0
+    second: u64 = 0
+}
+
+fn Talk.rollout(t: Talk, home: str) -> str {
+    let cwd = std.json.encode(folder(home, t.away))
+    let parent = if t.parent == 0 { "" } else { ",\"parent_thread_id\":\"${thread(t.parent)}\"" }
+    let text = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"${thread(t.n)}\",\"cwd\":$cwd,\"source\":\"cli\"$parent}}\n"
+    for i in 0..t.replies.len() + 1 {
+        let role = if i == 0 { "UserMessage" } else { "AgentMessage" }
+        let body = if i == 0 { std.json.encode(t.prompt) } else { std.json.encode(t.replies[i - 1]) }
+        let ms = 1767225600000 + t.second * 1000 + i
+        text.push("{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"completed_at_ms\":$ms,\"item\":{\"type\":\"$role\",\"id\":\"i$i\",\"content\":[{\"type\":\"text\",\"text\":$body}]}}}\n")
+    }
+    text
+}
+
+fn Talk.save(t: Talk, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$home/.codex/sessions/rollout-${thread(t.n)}.jsonl", t.rollout(home))?
+}
+
+fn Talk.citation(t: Talk, home: str, source: str, excerpt: str, offset: Option<u64> = .None) -> contract.Reference {
+    let session = thread(t.n)
+    let seconds = if t.second < 10 { "0${t.second}" } else { "${t.second}" }
+    contract.Reference {
+        id: contract.derive_id("m", [source.clone(), session.clone(), "i0"]), session, source: "codex",
+        date: .Some("2026-01-01T00:00:${seconds}Z"), index: 1, excerpt: excerpt.clone(), from: offset,
+        folder: if t.away { .Some(folder(home, true)) } else { .None },
+    }
+}
+
+priv fn Client.command(c: Client, args: [str], input: str) -> std.sys.Command needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    std.sys.in_dir(mut cmd, c.home)
+    for a in ["-i", "HOME=${c.home}", "RECALL_HOME=${c.index}", "CODEX_THREAD_ID=${thread(c.caller)}", "LC_ALL=C"] {
+        std.sys.arg(mut cmd, a)
+    }
+    if args[0] == "search" {
+        std.sys.write_text("${c.home}/keywords", "$input\n")?
+        for a in ["/bin/sh", "-c", "exec \"$$@\" < keywords", "stdin"] { std.sys.arg(mut cmd, a) }
+    }
+    std.sys.arg(mut cmd, c.bin)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+fn Client.call(mut c: Client, args: [str], input: str = "", code: u8 = 0) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let out = std.sys.Process.run_status(c.command(args, input)?)?
+    c.calls += 1
+    std.sys.Stdio.write_out("call=${c.calls} op=${args[0]} exit=${out.status}\n")?
+    expect(out.status == .Code { code }, "${args[0]} exit ${out.status}, expected $code")?
+    out.stdout
+}
+
+fn source_id(text: str) -> str fails { Failed } {
+    let reply = std.json.decode<contract.DoctorReply>(text) catch { _ => fail Failed { what: "index JSON" } }
+    expect(reply.index == .Current, "index not current")?
+    for source in reply.sources {
+        if source.provider == "codex" && source.complete && source.gap_count == 0 { return source.id.clone() }
+    }
+    fail Failed { what: "no complete synthetic source" }
+}
+
+fn find(mut c: Client, words: str) -> contract.SearchReply needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let text = c.call(["search", "--workspace", folder(c.home, false), "--all"], words)?
+    std.json.decode<contract.SearchReply>(text) catch { _ => fail Failed { what: "search JSON" } }
+}

@@ -1,0 +1,58 @@
+namespace probe
+
+priv const VALUE: str = "Garnet5Finch"
+
+priv fn masked(text: str) fails { Failed } {
+    expect(!std.text.lower(text).contains(std.text.lower(VALUE)), "unexpected synthetic value in output")?
+}
+
+fn privacy_check(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let named = Talk { n: 1, prompt: "the password was $VALUE", replies: ["ok", "signal $VALUE"] }
+    named.save(c.home)?
+    let visible: Vec<Talk> = []
+    let corpus = named.rollout("HOME")
+    for i in 0..12 {
+        for away in [false, true] {
+            let n = (if away { 40 } else { 20 }) + i
+            let t = if i < 6 {
+                Talk { n, away, second: 50 - i, prompt: "$VALUE $VALUE $VALUE $n", replies: ["$VALUE $VALUE $VALUE", "password=$VALUE"] }
+            } else {
+                Talk { n, away, second: 20 - i, prompt: "visible $VALUE number $n", replies: if away { [] } else { ["visible $VALUE answer $n"] } }
+            }
+            t.save(c.home)?
+            corpus.push(t.rollout("HOME"))
+            if i >= 6 { visible.push(t) }
+        }
+    }
+    std.sys.Stdio.write_out("fixture=${digest(std.bytes.of_str(corpus))}\n")?
+    let source = source_id(c.call(["index"])?)?
+    let hit = named.citation(c.home, source, "signal [hidden]", .Some(4))
+    let signal = c.call(["search", "--workspace", folder(c.home, false)], "signal")?
+    let got = std.json.decode<contract.SearchReply>(signal) catch { _ => fail Failed { what: "signal JSON" } }
+    let disclosed = named.citation(c.home, source, "signal $VALUE", .Some(4))
+    if got == (contract.SearchReply { results: [], replies: .Some(contract.Group { results: [disclosed] }) }) {
+        fail Failed { what: "disclosed synthetic value across replies" }
+    }
+    masked(signal)?
+    expect(got == contract.SearchReply { results: [], replies: .Some(contract.Group { results: [hit.clone()] }) }, "missing masked reply citation")?
+    for (flag, start, want) in [("--reply", "0", "signal [hidden]"), ("--replies", "4", "signal [hidden]"), ("--replies", "0", "ok\n\nsignal [hidden]")] {
+        let text = c.call(["read", hit.id.clone(), "--workspace", folder(c.home, false), flag.clone(), "--from", start.clone()])?
+        masked(text)?
+        let read = std.json.decode<contract.ReadReply>(text) catch { _ => fail Failed { what: "masked read JSON" } }
+        expect(read.excerpt == want && read.replies == .Some(2) && read.id == hit.id, "missing masked read")?
+    }
+    let here: Vec<contract.Reference> = []
+    let elsewhere: Vec<contract.Reference> = []
+    let replies: Vec<contract.Reference> = []
+    for t in visible[..10] {
+        let prompt = t.citation(c.home, source, t.prompt)
+        if t.away { elsewhere.push(prompt) } else {
+            here.push(prompt)
+            replies.push(t.citation(c.home, source, t.replies[0]))
+        }
+    }
+    let page = find(mut c, VALUE)?
+    expect(page == contract.SearchReply {
+        results: here, elsewhere: .Some(contract.Group { results: elsewhere }), replies: .Some(contract.Group { results: replies }),
+    }, "five visible citations per group after hidden hits")?
+}

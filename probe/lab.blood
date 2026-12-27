@@ -1,0 +1,106 @@
+namespace probe
+
+priv const BASE: str = "a54eba31ccb35f6d009a358e5aa279612e0f7bff"
+priv const FALLBACK: str = "weak elsewhere after strong here"
+priv const LEAK: str = "disclosed synthetic value across replies"
+
+priv fn tool(dir: str, program: str, args: [str]) -> str needs { std.sys.Process } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    std.sys.in_dir(mut cmd, dir)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let out = std.sys.Process.run_status(cmd)?
+    expect(out.status == .Code { code: 0 }, "$program ${args[0]} ${out.status}: ${out.stderr}")?
+    out.stdout.trim().clone()
+}
+
+priv struct Checkout { root: str, blood: str }
+
+priv fn Checkout.unpack(c: Checkout, path: str, revision: str) needs { std.sys.Fs, std.sys.Process } fails { Failed, std.sys.IoError } {
+    let root = c.root.clone()
+    std.sys.Fs.make_dir_all(path)?
+    let _ = tool(root, "git", ["archive", "--format=tar", "-o", "$path/src.tar", revision.clone()])?
+    let _ = tool(path, "tar", ["-xf", "src.tar"])?
+    std.sys.Fs.make_dir_all("$path/native/vendor")?
+    for file in ["sqlite3.c", "sqlite3.h"] {
+        let _ = std.sys.Fs.copy_file_with("$root/native/vendor/$file", "$path/native/vendor/$file", std.sys.CopyOptions {})?
+    }
+    let _ = std.sys.Fs.copy_file_with("$root/package.lock", "$path/package.lock", std.sys.CopyOptions {})?
+    let _ = tool(path, c.blood, ["pkg", "fetch"])?
+}
+
+priv fn build(path: str, blood: str, name: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let bin = "$path/$name"
+    let _ = tool(path, blood, ["build", "--frozen", "--release", "--opt", "3", "recall.main", "-o", bin.clone()])?
+    let sha = digest(std.sys.Fs.read(bin)?)
+    std.sys.Stdio.write_out("build=$name sha256=$sha\n")?
+    bin
+}
+
+priv fn plant(path: str, old: str, replacement: str) -> str needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let src = std.text.from_utf8(std.sys.Fs.read(path)?) catch { _ => fail Failed { what: "invalid source" } }
+    expect(src.split(old).len() == 2, "mutation site changed: $old")?
+    std.sys.write_text(path, src.replace(old, replacement))?
+    src
+}
+
+priv fn check_binary(bin: str, mode: str, expected: str = "") needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
+    let dir = std.r#test.TempDir.with_prefix("recall-search")?
+    defer { dir.close() ?? () }
+    let home = dir.join("home")?
+    prepare(home)?
+    let c = Client { bin: bin.clone(), home: home.clone(), index: "$home/index" }
+    let version = c.call(["--version"])?
+    expect(version.contains("(sqlite ${sqlite.version()})"), "wrong SQLite")?
+    let failure = try {
+        if mode == "search" { search_check(mut c)? } else { privacy_check(mut c)? }
+        ""
+    } catch {
+        Failed { what } => what.clone(),
+        _ => ?,
+    }
+    if failure != expected { fail Failed { what: "$mode expected '$expected', got '$failure'" } }
+    std.sys.Stdio.write_out("ok mode=$mode calls=${c.calls} detected='$failure'\n")?
+}
+
+priv fn both(bin: str) needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
+    check_binary(bin, "search")?
+    check_binary(bin, "privacy")?
+}
+
+fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
+    expect(args.len() == 2 && args[1] == "check", "lab BLOOD check")?
+    let blood = args[0].clone()
+    let root = std.sys.Fs.resolve(".")?
+    let changes = tool(root, "git", ["status", "--porcelain", "--untracked-files=all", "--", "*.blood", "native", "build", ":(exclude)probe"])?
+    expect(changes.is_empty(), "commit product changes before comparing HEAD")?
+    let head = tool(root, "git", ["rev-parse", "HEAD"])?
+    let version = tool(root, blood, ["--version"])?
+    expect(version.starts_with("blood 0.0.24 ") && sqlite.version() == "3.55.0", "review lab pins")?
+    std.sys.Stdio.write_out("seed=$SEED baseline=$BASE candidate=$head compiler=$version flags=--release,--opt=3 sqlite=${sqlite.version()}\n")?
+    let scratch = std.r#test.TempDir.with_prefix("recall-build")?
+    defer { scratch.close() ?? () }
+    let base = scratch.join("base")?
+    let path = scratch.join("candidate")?
+    let checkout = Checkout { root, blood: blood.clone() }
+    checkout.unpack(base, BASE)?
+    checkout.unpack(path, head)?
+    let baseline = build(base, blood, "baseline")?
+    both(baseline)?
+    let candidate = build(path, blood, "candidate")?
+    both(candidate)?
+    let store_file = "$path/store/write.blood"
+    let original = plant(store_file, "body = excluded.body, time_ms", "body = messages.body, time_ms")?
+    check_binary(build(path, blood, "stale")?, "search", "replaced prompt still searchable")?
+    std.sys.write_text(store_file, original)?
+    let query = "$path/query/query.blood"
+    let saved = plant(query, "matches(mut s, kept, or_weak) {", "matches(mut s, kept, true) {")?
+    check_binary(build(path, blood, "fallback")?, "search", FALLBACK)?
+    std.sys.write_text(query, saved)?
+    let replies = "$path/query/replies.blood"
+    let clean = plant(replies, "masked_parts(bodies, secrets(mut s, row[6])?)", "masked_parts(bodies, [])")?
+    check_binary(build(path, blood, "leak")?, "privacy", LEAK)?
+    std.sys.write_text(replies, clean)?
+    let restored = build(path, blood, "restored")?
+    both(restored)?
+    0
+}
