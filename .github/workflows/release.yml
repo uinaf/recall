@@ -213,103 +213,10 @@ jobs:
       archives: *archives
 
   formula:
-    name: Test the formula
     needs: [plan, inspect]
-    runs-on: ${{ vars.CI_RUNNER_MACOS || 'zci-macos' }}
-    timeout-minutes: 15
     permissions:
       attestations: read
       contents: read
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-    outputs:
-      changed: ${{ steps.formula.outputs.changed }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: uinaf/homebrew-tap
-          path: homebrew-tap
-          ref: main
-          persist-credentials: false
-      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
-      - name: Write the formula
-        id: formula
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          if [ "$latest" != "v$VERSION" ]; then
-            echo "$latest is newer, so the tap keeps it"
-            exit 0
-          fi
-          gh release download "v$VERSION" --dir release
-          for archive in release/*.tar.gz; do
-            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
-          done
-          (cd release && shasum -a 256 -c SHA256SUMS)
-          packaging/formula.sh "$VERSION" release/SHA256SUMS >homebrew-tap/Formula/recall.rb
-          git -C homebrew-tap add Formula/recall.rb
-          git -C homebrew-tap diff --cached --quiet || echo changed=true >>"$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.formula.outputs.changed == 'true'
-        with:
-          name: formula
-          path: homebrew-tap/Formula/recall.rb
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-      - name: Test the formula
-        if: steps.formula.outputs.changed == 'true'
-        env:
-          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
-          HOMEBREW_NO_AUTO_UPDATE: 1
-        run: |
-          tap=$(brew --repository)/Library/Taps/uinaf/homebrew-rehearsal
-          mkdir -p "$tap/Formula"
-          cp homebrew-tap/Formula/recall.rb "$tap/Formula/"
-          brew trust --tap uinaf/rehearsal
-          brew readall --os=all --arch=all uinaf/rehearsal
-          brew audit --strict --online --formula uinaf/rehearsal/recall
-          brew install uinaf/rehearsal/recall
-          brew test uinaf/rehearsal/recall
-
-  homebrew:
-    needs: [plan, formula]
-    if: ${{ !cancelled() && needs.formula.result == 'success' && needs.formula.outputs.changed == 'true' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: uinaf/homebrew-tap
-          path: homebrew-tap
-          ref: main
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: formula
-          path: homebrew-tap/Formula
-      - id: stage
-        run: |
-          git -C homebrew-tap add Formula/recall.rb
-          git -C homebrew-tap diff --cached --quiet || echo changed=true >>"$GITHUB_OUTPUT"
-      - name: Push the formula
-        if: steps.stage.outputs.changed == 'true'
-        uses: pgaskin/push-signed-commits@312f771c6b38ac85bb73e8e68ed947fd6e84cba8 # v1.3.0
-        with:
-          path: homebrew-tap
-          repository: uinaf/homebrew-tap
-          branch: main
-          commit-message: "chore(recall): update to v${{ needs.plan.outputs.version }}"
-          app-id: ${{ vars.UINAF_CI_APP_CLIENT_ID }}
-          app-key: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
+    uses: uinaf/.github/.github/workflows/update-formula.yml@afcf0077475a719770c1c652802eb131a31bffcf # v4.21.0
+    with:
+      version: ${{ needs.plan.outputs.version }}
