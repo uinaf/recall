@@ -1,0 +1,158 @@
+namespace probe
+
+priv fn stems(mut db: sqlite.Db, text: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    db.exec("DELETE FROM words")?
+    let _ = db.query("INSERT INTO words(body) VALUES (?)", [.Text(text.clone())])?
+    let out: Vec<str> = []
+    for row in db.query("SELECT term FROM vocab", [])? {
+        if row[0] is .Text(term) { out.push(term.clone()) }
+    }
+    out
+}
+
+priv fn examples() -> Vec<Talk> {
+    let rows = [
+        Talk { n: 1, prompt: "walking café", replies: ["walk slowly"] },
+        Talk { n: 2, prompt: "walk alone", away: true },
+        Talk { n: 3, prompt: "amber", replies: ["amber"] },
+        Talk { n: 4, prompt: "amber slate", away: true },
+        Talk { n: 5, prompt: "mist", replies: ["mist"], away: true },
+        Talk { n: 6, prompt: "mist", second: 1 },
+        Talk { n: 7, prompt: "pine", replies: ["pine sea"] },
+        Talk { n: 8, prompt: "fork", replies: ["copied"] },
+        Talk { n: 9, prompt: "fork", replies: ["copied", "divergent"], away: true },
+        Talk { n: 10, prompt: "tie west", second: 8 },
+        Talk { n: 11, prompt: "tie east", second: 8 },
+        Talk { n: 12, prompt: "island", replies: ["ç🌱", "offset north", "later"] },
+        Talk { n: 90, prompt: "excluded ancestor" },
+        Talk { n: 91, prompt: "excluded caller", parent: 90 },
+        Talk { n: 92, prompt: "excluded sibling", parent: 90, away: true },
+        Talk { n: 93, prompt: "excluded descendant", parent: 91, replies: ["excluded reply"] },
+    ]
+    for i in 0..6 {
+        let n = (i * 5 + SEED) % 6
+        rows.push(Talk { n: 20 + n, prompt: "harbor here$n", second: 20 - n, replies: ["harbor answer$n"] })
+        rows.push(Talk { n: 30 + n, prompt: "harbor away$n", second: 20 - n, away: true })
+    }
+    rows
+}
+
+priv fn group(g: contract.Group) -> Option<contract.Group> {
+    if g.results.is_empty() { .None } else { .Some(g.clone()) }
+}
+
+priv fn family(rows: [Talk], n: u64) -> u64 {
+    let root = n
+    for _ in 0..rows.len() {
+        let before = root
+        for t in rows { if t.n == root && t.parent != 0 { root = t.parent } }
+        if root == before { break }
+    }
+    root
+}
+
+priv fn copied(rows: [Talk], t: Talk, reply: str = "") -> bool {
+    if !t.away { return false }
+    for local in rows {
+        if !local.away && t.second == local.second && t.prompt == local.prompt && (reply.is_empty() || local.replies.contains(reply)) { return true }
+    }
+    false
+}
+
+priv fn reference(mut db: sqlite.Db, rows: [Talk], home: str, source: str, words: str) -> contract.SearchReply needs { sqlite.Native } fails { sqlite.Error } {
+    let wanted = stems(mut db, words)?
+    let excluded = family(rows, 91)
+    let groups: Vec<contract.Group> = []
+    let strong = false
+    for section in 0..3 {
+        let hits: Vec<contract.Reference> = []
+        let partial: Vec<contract.Reference> = []
+        for t in rows {
+            if family(rows, t.n) == excluded || (section < 2 && copied(rows, t)) { continue }
+            if section < 2 && (section == 1) != t.away { continue }
+            let texts: Vec<str> = [t.prompt.clone()]
+            if section == 2 { texts = t.replies.clone() }
+            let offset: u64 = 0
+            for text in texts {
+                let from = offset
+                for _ in text.chars() { offset += 1 }
+                offset += 2
+                if section == 2 && copied(rows, t, text) { continue }
+                let matched = stems(mut db, text)?
+                let count: u64 = 0
+                for term in wanted { if matched.contains(term) { count += 1 } }
+                if count == 0 { continue }
+                let hit = t.citation(home, source, text, if from > 0 { .Some(from) } else { .None })
+                if count >= 2 || wanted.len() == 1 { hits.push(hit) } else { partial.push(hit) }
+            }
+        }
+        let weak = hits.is_empty() && !strong && !partial.is_empty()
+        if !hits.is_empty() { strong = true }
+        if weak { hits = partial }
+        hits.sort_by() { a, b =>
+            if a.date == b.date { a.id.cmp(b.id) } else { (b.date ?? "").cmp(a.date ?? "") }
+        }
+        groups.push(contract.Group { results: hits.slice(0, std.num.min(5, hits.len())), weak: if weak { .Some(true) } else { .None } })
+    }
+    contract.SearchReply { results: groups[0].results.clone(), weak: groups[0].weak, elsewhere: group(groups[1]), replies: group(groups[2]) }
+}
+
+priv fn compare(mut c: Client, mut db: sqlite.Db, rows: [Talk], source: str, phase: str) needs { sqlite.Native, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failed, sqlite.Error, std.sys.IoError } {
+    for words in [
+        "walk cafe", "walk walking", "absent walks walking cafe", "amber slate", "mist rain", "pine sea",
+        "fork", "copied", "divergent", "excluded", "tie", "harbor", "offset", "obsolete",
+        "walk walking cafe a b c d e f g h i WALK",
+    ] {
+        let want = reference(mut db, rows, c.home, source, words)?
+        let got = find(mut c, words)?
+        if got != want {
+            if words == "walk cafe" && got.elsewhere is .Some(other) && other.weak == .Some(true) && want.elsewhere is .None {
+                fail Failed { what: "weak elsewhere after strong here" }
+            }
+            let diff = "phase=$phase query=$words expected=${std.json.encode(want)} actual=${std.json.encode(got)}"
+            fail Failed { what: diff.replace(c.home, "HOME") }
+        }
+    }
+}
+
+fn search_check(mut c: Client) needs { sqlite.Native, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failed, sqlite.Error, std.sys.IoError } {
+    let db = sqlite.Db.open(":memory:", .Create)?
+    defer db.close()
+    db.exec("CREATE VIRTUAL TABLE words USING fts5(body, tokenize='porter unicode61'); CREATE VIRTUAL TABLE vocab USING fts5vocab(words, row)")?
+    let rows = examples()
+    let before = Talk { n: 1, prompt: "obsolete wording" }
+    before.save(c.home)?
+    let source = source_id(c.call(["index"])?)?
+    let initial = find(mut c, "obsolete")?
+    expect(initial == contract.SearchReply { results: [before.citation(c.home, source, before.prompt)] }, "initial prompt")?
+    let corpus = before.rollout("HOME")
+    for t in rows {
+        t.save(c.home)?
+        corpus.push(t.rollout("HOME"))
+    }
+    std.sys.Stdio.write_out("fixture=${digest(std.bytes.of_str(corpus))}\n")?
+    expect(source_id(c.call(["index"])?)? == source, "source changed on edit")?
+    let old = find(mut c, "obsolete")?
+    if old == initial { fail Failed { what: "replaced prompt still searchable" } }
+    expect(old == contract.SearchReply { results: [] }, "unexpected obsolete result")?
+    c.caller = 999
+    let family_hits = find(mut c, "excluded")?
+    expect(family_hits.results.len() == 3 && family_hits.elsewhere is .Some(_) && family_hits.replies is .Some(_), "caller family absent before exclusion")?
+    let local = c.call(["search", "--workspace", folder(c.home, false)], "excluded")?
+    let scoped = std.json.decode<contract.SearchReply>(local) catch { _ => fail Failed { what: "default scope JSON" } }
+    expect(scoped == contract.SearchReply { results: [rows[12].citation(c.home, source, "excluded ancestor")] }, "default scope included a child session")?
+    c.caller = 91
+    compare(mut c, mut db, rows, source, "incremental")?
+    for (words, reason) in [("!!!", contract.Fault.NoKeywords), ("walk walking cafe a b c d e f g h i j", contract.Fault.TooManyKeywords)] {
+        let text = c.call(["search", "--workspace", folder(c.home, false)], words, 2)?
+        let error = std.json.decode<contract.ErrorReply>(text) catch { _ => fail Failed { what: "keyword error JSON" } }
+        expect(error.error.code == .InvalidInput && error.error.reason == .Some(reason), "keyword boundary: $words")?
+    }
+    c.index = "${c.home}/clean"
+    let rebuilt = source_id(c.call(["index"])?)?
+    compare(mut c, mut db, rows, rebuilt, "clean")?
+    let hit = rows[11].citation(c.home, rebuilt, "offset north")
+    let text = c.call(["read", hit.id.clone(), "--workspace", folder(c.home, false), "--replies", "--from", "4"])?
+    let got = std.json.decode<contract.ReadReply>(text) catch { _ => fail Failed { what: "read JSON" } }
+    expect(got == contract.ReadReply { id: hit.id, session: hit.session, source: hit.source, date: hit.date, excerpt: "offset north\n\nlater", replies: .Some(3) }, "read --from after Unicode")?
+}

@@ -44,6 +44,14 @@ run = ["blood build --db .blood/probe --dev probe.main -o dist/probe", "dist/pro
 description = "Everything a pull request needs"
 depends = ["test", "smoke", "privacy", "probe"]
 
+[tasks.lab]
+description = "Compare optimized Recall builds on synthetic conversations"
+depends = ["setup"]
+run = [
+  "blood build --db .blood/lab --release --opt 3 probe.main -o dist/lab",
+  'dist/lab lab "$(mise which blood)" check',
+]
+
 [tasks.build]
 description = "Build the optimized recall and try it as a user would"
 depends = ["check"]
