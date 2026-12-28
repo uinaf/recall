@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "tracks": [
+    {
+      "name": "stable",
+      "prefix": "v",
+      "preset": "conventionalcommits",
+      "patch": [],
+      "preOne": true,
+      "latest": true,
+      "title": "{tag}",
+      "notes": "commits",
+      "manifest": "SHA256SUMS",
+      "assets": [
+        "recall-{version}-macos-arm64.tar.gz",
+        "recall-{version}-linux-arm64.tar.gz",
+        "recall-{version}-linux-x64.tar.gz"
+      ],
+      "package": "",
+      "destination": "tap"
+    }
+  ]
+}
