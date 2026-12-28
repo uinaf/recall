@@ -39,6 +39,20 @@ def check_statistics():
     require(spread([20, 1, 4, 2, 100]) == [2, 4, 20], "quartiles")
     require(interval([5] * PAIRS) == [5, 5], "constant paired difference")
     require(interval([0] * 15 + [10] * 15) == [0, 10], "bootstrap tails")
+    require(not within_floor(0, [-40, 40], 10), "wide noise interval")
+    require(sensitivity(10, 10, 50) == {"verdict": "inconclusive"}, "threshold tie")
+    require(sensitivity(11, 10, 50) == {"verdict": "detected", "sensitivity_minimum_percent": 20},
+            "detected scan")
+
+
+def within_floor(delta, bounds, floor):
+    return -floor < bounds[0] <= delta <= bounds[1] < floor
+
+
+def sensitivity(lower, floor, clean):
+    if lower <= floor:
+        return {"verdict": "inconclusive"}
+    return {"verdict": "detected", "sensitivity_minimum_percent": 100 * floor / clean}
 
 
 def session(n):
@@ -207,10 +221,10 @@ def measure(fixture, bins, emit):
         fixture.sample(binary, emit, first_after_preflight=name)
     noise = []
     for label in ("noise1", "noise2"):
-        delta, _, _ = batch(label, "candidate", "candidate", fixture, bins, emit)
-        noise.append(abs(delta))
-    if max(noise) >= floor:
-        emit(verdict="noisy", noise_ms=noise)
+        delta, bounds, _ = batch(label, "candidate", "candidate", fixture, bins, emit)
+        noise.append((delta, bounds))
+    if not all(within_floor(delta, bounds, floor) for delta, bounds in noise):
+        emit(verdict="noisy", noise_ms=[abs(delta) for delta, _ in noise])
         return "noisy"
     _, _, baseline = batch("comparison", "baseline", "candidate", fixture, bins, emit)
     emit(minimum_percent=100 * floor / baseline)
@@ -218,13 +232,12 @@ def measure(fixture, bins, emit):
         return "measured"
     _, slow, clean = batch("sensitivity", "candidate", "extra-scan", fixture, bins, emit)
     delta, restored, _ = batch("restoration", "candidate", "restored", fixture, bins, emit)
-    if not (-floor < restored[0] <= delta <= restored[1] < floor):
+    if not within_floor(delta, restored, floor):
         emit(verdict="restoration inconclusive")
         return "restoration inconclusive"
-    detected = slow[0] > max(floor, *noise)
-    verdict = "detected" if detected else "inconclusive"
-    emit(verdict=verdict, sensitivity_minimum_percent=100 * floor / clean)
-    return verdict
+    result = sensitivity(slow[0], floor, clean)
+    emit(**result)
+    return result["verdict"]
 
 
 def main():

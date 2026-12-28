@@ -55,8 +55,8 @@ samples and first calls after preflight. There are no intentional waits.
 
 Each batch alternates AB and BA for 30 pairs. Summaries report Q1, median
 and Q3, with a 95% interval from 4,000 resamples of paired wall differences
-(B minus A). Both candidate-only batches must have absolute median differences
-below 100 ms for full indexing or 10 ms otherwise. Identical baseline and
+(B minus A). Both candidate-only batches must have medians and entire intervals
+inside ±100 ms for full indexing or ±10 ms otherwise. Identical baseline and
 candidate digests measure noise only. For each lookup, the planted scan's
 lower bound must exceed the floor and both noise estimates. The restored
 interval must fit inside ±10 ms. Report sensitivity only for workloads that
