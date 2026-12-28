@@ -19,7 +19,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-cli.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
+    uses: uinaf/.github/.github/workflows/plan-track.yml@09af4e47de9a8131e175eda43a680c28627ea30a # v4.25.0
 
   build:
     name: Build on ${{ matrix.runner }}
@@ -188,16 +188,11 @@ jobs:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-cli.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
+    uses: uinaf/.github/.github/workflows/publish-track.yml@09af4e47de9a8131e175eda43a680c28627ea30a # v4.25.0
     with:
       artifact-id: ${{ needs.collect.outputs.artifact-id }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
-      tag: v${{ needs.plan.outputs.version }}
-      checksums: SHA256SUMS
-      archives: &archives |
-        recall-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
-        recall-${{ needs.plan.outputs.version }}-linux-x64.tar.gz
-        recall-${{ needs.plan.outputs.version }}-macos-arm64.tar.gz
+      binding: ${{ needs.plan.outputs.binding }}
 
   inspect:
     needs: [plan, publish]
@@ -210,15 +205,20 @@ jobs:
       require-bloodletter: true
       tag: v${{ needs.plan.outputs.version }}
       checksums: SHA256SUMS
-      archives: *archives
+      archives: |
+        recall-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
+        recall-${{ needs.plan.outputs.version }}-linux-x64.tar.gz
+        recall-${{ needs.plan.outputs.version }}-macos-arm64.tar.gz
 
   formula:
     needs: [plan, inspect]
     permissions:
       attestations: read
       contents: read
-    uses: uinaf/.github/.github/workflows/update-formula.yml@db43f569e2f626160f337fbd755b8675ce993629 # v4.24.1
+    uses: uinaf/.github/.github/workflows/update-formula.yml@88bf5a9afc7d1b476d9a365cb1f5e0fc88945b8d # v4.27.0
     secrets:
       UINAF_CI_APP_PRIVATE_KEY: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
     with:
       version: ${{ needs.plan.outputs.version }}
+      notes-id: ${{ needs.plan.outputs.notes-id }}
+      binding: ${{ needs.plan.outputs.binding }}
