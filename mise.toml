@@ -52,6 +52,14 @@ run = [
   'dist/lab lab "$(mise which blood)" check',
 ]
 
+[tasks.timing]
+description = "Measure optimized synthetic workloads on an idle host (opt in)"
+depends = ["setup"]
+run = [
+  "blood build --db .blood/lab --release --opt 3 probe.main -o dist/lab",
+  'dist/lab lab "$(mise which blood)" timing',
+]
+
 [tasks.build]
 description = "Build the optimized recall and try it as a user would"
 depends = ["check"]
