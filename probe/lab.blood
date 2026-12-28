@@ -68,7 +68,7 @@ priv fn both(bin: str) needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.P
 }
 
 fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
-    expect(args.len() == 2 && args[1] == "check", "lab BLOOD check")?
+    expect(args.len() == 2 && (args[1] == "check" || args[1] == "timing"), "lab BLOOD check|timing")?
     let blood = args[0].clone()
     let root = std.sys.Fs.resolve(".")?
     let changes = tool(root, "git", ["status", "--porcelain", "--untracked-files=all", "--", "*.blood", "native", "build", ":(exclude)probe"])?
@@ -88,6 +88,20 @@ fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sy
     both(baseline)?
     let candidate = build(path, blood, "candidate")?
     both(candidate)?
+    if args[1] == "timing" {
+        let query = "$path/query/query.blood"
+        let scan = "gather(mut s, \"prompts\", \"SELECT 1 WHERE 0\", HERE, params[..3])?"
+        let original = plant(query, scan, "${scan.replace("\"prompts\"", "\"redundant\"")}\n        $scan")?
+        let slow = build(path, blood, "extra-scan")?
+        both(slow)?
+        std.sys.write_text(query, original)?
+        let restored = build(path, blood, "restored")?
+        both(restored)?
+        let summary = tool(checkout.root, "python3", ["probe/timing.py", BASE, head.clone(), version.clone(),
+            baseline, candidate, slow, restored])?
+        std.sys.Stdio.write_out("$summary\n")?
+        return 0
+    }
     let store_file = "$path/store/write.blood"
     let original = plant(store_file, "body = excluded.body, time_ms", "body = messages.body, time_ms")?
     check_binary(build(path, blood, "stale")?, "search", "replaced prompt still searchable")?
