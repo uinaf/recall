@@ -217,6 +217,8 @@ jobs:
     permissions:
       attestations: read
       contents: read
-    uses: uinaf/.github/.github/workflows/update-formula.yml@afcf0077475a719770c1c652802eb131a31bffcf # v4.21.0
+    uses: uinaf/.github/.github/workflows/update-formula.yml@db43f569e2f626160f337fbd755b8675ce993629 # v4.24.1
+    secrets:
+      UINAF_CI_APP_PRIVATE_KEY: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
     with:
       version: ${{ needs.plan.outputs.version }}
