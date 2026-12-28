@@ -30,7 +30,9 @@ priv fn Checkout.unpack(c: Checkout, path: str, revision: str) needs { std.sys.F
 
 priv fn build(path: str, blood: str, name: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let bin = "$path/$name"
-    let _ = tool(path, blood, ["build", "--frozen", "--release", "--opt", "3", "recall.main", "-o", bin.clone()])?
+    // macOS uses the output name as the ad hoc signing identifier.
+    let _ = tool(path, blood, ["build", "--frozen", "--release", "--opt", "3", "recall.main", "-o", "$path/recall"])?
+    let _ = tool(path, "cp", ["$path/recall", bin.clone()])?
     let sha = digest(std.sys.Fs.read(bin)?)
     std.sys.Stdio.write_out("build=$name sha256=$sha\n")?
     bin
