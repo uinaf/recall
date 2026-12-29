@@ -1,0 +1,85 @@
+/// Raw recovery is independent of the searchable index. It includes orphaned rows.
+namespace adapters
+
+@derive(Copy, std.Json)
+pub struct Snapshot {
+    pub v: u64 = 1
+    pub histories: u64
+    pub unmapped: i64
+    pub unavailable: u64
+}
+
+priv fn numbered(name: str, prefix: str) -> bool {
+    if !name.starts_with(prefix) || !name.ends_with(".sqlite") || name.len() <= prefix.len() + 7 { return false }
+    for c in std.bytes.of_str(name[prefix.len()..name.len() - 7]) {
+        if !std.text.is_ascii_digit(c) { return false }
+    }
+    true
+}
+
+priv const MAPPINGS: str = """
+SELECT id, cwd, CASE
+  WHEN json_valid(source) AND json_type(source,'$.subagent') IS NOT NULL THEN 'subagent'
+  WHEN source IN ('cli','vscode','exec','mcp','appServer') THEN source
+  ELSE 'unknown' END
+FROM threads WHERE typeof(cwd)='text' AND length(cwd)>0
+"""
+
+priv fn mappings(path: str) -> Vec<Vec<sqlite.Value>> needs { sqlite.Native } fails { sqlite.Error } {
+    let db = sqlite.Db.source(path)?
+    defer db.close()
+    db.query(MAPPINGS, [])?
+}
+
+priv fn copy_history(mut projects: sqlite.Db, src: str, dst: str) needs { sqlite.Native } fails { sqlite.Error, Refusal } {
+    let db = sqlite.Db.source(src)?
+    defer db.close()
+    db.backup(dst)?
+    let copy = sqlite.Db.source(dst)?
+    defer copy.close()
+    let ids = copy.query("SELECT DISTINCT thread_id FROM thread_items", [])?
+    if ids.is_empty() { fail .BadRecord }
+    for row in ids {
+        let _ = projects.query("INSERT OR IGNORE INTO threads(id) VALUES(?)", row)?
+    }
+}
+
+pub fn snapshot_codex(root: str, dir: str) -> Snapshot needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, std.sys.IoError, Refusal } {
+    let base = std.sys.Fs.resolve(root)?
+    let entries = std.sys.Fs.list(base)?
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    errdefer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let out = std.sys.Fs.resolve(dir)?
+    let path = "$out/thread_projects.sqlite"
+    let projects = sqlite.Db.open(path, .Create)?
+    defer projects.close()
+    sqlite.make_private(path)?
+    projects.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;
+        CREATE TABLE threads(id TEXT PRIMARY KEY NOT NULL, cwd TEXT, source TEXT) STRICT;
+        CREATE TEMP TABLE candidates(id TEXT, cwd TEXT, source TEXT, UNIQUE(id,cwd,source));")?
+    let histories: u64 = 0
+    let unavailable: u64 = 0
+    projects.transaction() { mut db =>
+        for entry in entries {
+            if entry.kind == .File && numbered(entry.name, "thread_history_") {
+                copy_history(mut db, "$base/${entry.name}", "$out/${entry.name}")?
+                histories += 1
+            }
+        }
+        if histories == 0 { fail Refusal.Unreadable }
+        for entry in entries {
+            if entry.kind != .File || !numbered(entry.name, "state_") { continue }
+            let rows = mappings("$base/${entry.name}") catch { sqlite.Error { .. } => {
+                unavailable += 1
+                continue
+            } }
+            for row in rows {
+                let _ = db.query("INSERT OR IGNORE INTO candidates SELECT id,?2,?3 FROM threads WHERE id=?1", row)?
+            }
+        }
+        db.exec("UPDATE threads SET (cwd,source) = (SELECT cwd,source FROM candidates WHERE candidates.id=threads.id GROUP BY id HAVING count(*)=1)")?
+    }?
+    projects.check_copy()?
+    let .Int(unmapped) = projects.query("SELECT count(*) FROM threads WHERE cwd IS NULL", [])?[0][0] else { fail .BadRecord }
+    Snapshot { histories, unmapped, unavailable }
+}

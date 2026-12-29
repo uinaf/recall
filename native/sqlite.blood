@@ -38,6 +38,39 @@ pub fn Db.open(path: str, mode: Mode) -> Db needs { Native } fails { Error } {
         .ReadWrite => OPEN_READWRITE,
         .Create => OPEN_READWRITE | OPEN_CREATE,
     }
+    connect(path, flags)?
+}
+
+/// Opens an existing source without following symbolic links or trusting its schema.
+pub fn Db.source(path: str) -> Db needs { Native } fails { Error } {
+    let db = connect(path, OPEN_READONLY | OPEN_NOFOLLOW)?
+    errdefer db.close()
+    db.exec("PRAGMA trusted_schema=OFF; BEGIN")?
+    move db
+}
+
+/// Copies committed pages, including those still in the source's write-ahead log.
+pub fn Db.backup(mut db: Db, path: str) needs { Native } fails { Error } {
+    let dst = connect(path, OPEN_READWRITE | OPEN_CREATE | OPEN_NOFOLLOW)?
+    defer dst.close()
+    make_private(path)?
+    let .Some(handle) = Native.backup_init(dst.raw, c"main", db.raw, c"main") else {
+        fail last_error(dst.raw, Native.error_code(dst.raw))
+    }
+    let step = Native.backup_step(handle, -1)
+    let code = Native.backup_finish(handle)
+    if code != 0 { fail last_error(dst.raw, code) }
+    if step != DONE { fail last_error(dst.raw, step) }
+    dst.exec("PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE")?
+    dst.check_copy()?
+}
+
+pub fn Db.check_copy(mut db: Db) needs { Native } fails { Error } {
+    let rows = db.query("PRAGMA quick_check", [])?
+    if rows.len() != 1 || rows[0][0] != .Text("ok") { fail misuse("invalid snapshot") }
+}
+
+priv fn connect(path: str, flags: i32) -> Db needs { Native } fails { Error } {
     let raw = RawDb { addr: 0 }
     let code = provide { std.mem.Arena } {
         Native.open(c_text(path)?, mut raw, flags | OPEN_EXRESCODE, .None)

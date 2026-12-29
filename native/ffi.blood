@@ -3,6 +3,7 @@ namespace sqlite
 priv const OPEN_READONLY: i32 = 1
 priv const OPEN_READWRITE: i32 = 2
 priv const OPEN_CREATE: i32 = 4
+priv const OPEN_NOFOLLOW: i32 = 16777216
 priv const OPEN_EXRESCODE: i32 = 33554432
 priv const FCNTL_PERSIST_WAL: i32 = 10
 priv const ROW: i32 = 100
@@ -16,6 +17,10 @@ priv struct RawDb { addr: u64 }
 priv struct RawStmt { addr: u64 }
 
 pub extern service Native {
+    priv fn backup_init(dst: RawDb, to: std.ffi.CStr, src: RawDb, from: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "sqlite3_backup_init"
+    priv fn backup_step(handle: std.ffi.Ptr<u8>, pages: i32) -> i32 = "sqlite3_backup_step"
+    priv fn backup_finish(handle: std.ffi.Ptr<u8>) -> i32 = "sqlite3_backup_finish"
+    priv fn error_code(db: RawDb) -> i32 = "sqlite3_extended_errcode"
     priv fn version_number() -> i32 = "sqlite3_libversion_number"
     priv fn compile_option_used(name: std.ffi.CStr) -> i32 = "sqlite3_compileoption_used"
     priv fn open(path: std.ffi.CStr, mut db: RawDb, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
