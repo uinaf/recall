@@ -58,6 +58,12 @@ every command.
 
 ## Back up
 
+For a separate, unencrypted copy of Codex's raw history, run
+`recall snapshot codex --to /absolute/path/to/new-folder`. This reads
+`CODEX_HOME` (default `~/.codex`) and includes deleted threads still present
+in the databases. It bypasses search filters and redaction. Keep the folder
+private and encrypt it before upload. This command leaves the index alone.
+
 Agents delete old transcripts, but Recall keeps what it has read. Export it to an
 archive:
 

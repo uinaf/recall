@@ -37,6 +37,22 @@ In `recall read`:
 
 In `recall export`, `gaps` is the number of conversations that Recall could not read. The archive has what the index knew before.
 
+### Raw Codex recovery
+
+`recall snapshot codex --to DIR` creates a private directory at a new absolute
+path. Each `thread_history_N.sqlite` holds a consistent copy of one database,
+including committed changes in its write-ahead log. The files can represent
+different moments. `thread_projects.sqlite` maps `threads.id` to `cwd` and
+`source` when the readable state databases agree. Missing or conflicting
+mappings leave both columns null.
+
+The reply reports `histories` copied, `unmapped` threads and `unavailable`
+state databases. A missing, empty or damaged history fails the command. Use
+only a successful result. After interruption, check the destination for
+partial files and retry with a new path. Open the copies with SQLite.
+`recall restore` accepts Recall archives only. Raw snapshots include private
+data outside the searchable history and have no encryption or redaction.
+
 A reply from the agent can describe a change that never happened. Check the code.
 
 ## What a search covers

@@ -8,6 +8,7 @@ usage: recall search --workspace DIR [--all] < keywords
        recall doctor
        recall index [--recover]
        recall export DIR
+       recall snapshot codex --to DIR
        recall verify FILE
        recall restore FILE --to DIR
        recall skill [AGENT [--install]]
@@ -102,6 +103,21 @@ priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys
             let recover = args.len() == 2 && args[1] == "--recover"
             if args.len() != 1 && !recover { fail wrong(.BadArguments) }
             build(recover)?
+        }
+        "snapshot" => {
+            if args.len() != 4 || args[1] != "codex" || args[2] != "--to" || !args[3].starts_with("/") { fail wrong(.BadArguments) }
+            let root = std.sys.Env.var("CODEX_HOME") ?? ""
+            if !root.is_empty() && !root.starts_with("/") { fail wrong(.BadHome) }
+            let source = if root.is_empty() { "${home()?}/.codex" } else { root.clone() }
+            if std.sys.Fs.exists(args[3]) catch { _ => fail Failed { code: .Unavailable } } { fail wrong(.InUse) }
+            let receipt = adapters.snapshot_codex(source, args[3]) catch {
+                sqlite.Error { code, .. } => {
+                    std.sys.Stdio.eprintln("Codex snapshot failed (SQLite $code)")
+                    fail Failed { code: .Unavailable }
+                }
+                _ => fail Failed { code: .Unavailable },
+            }
+            std.json.encode(receipt)
         }
         "export" => {
             if args.len() != 2 { fail wrong(.BadArguments) }

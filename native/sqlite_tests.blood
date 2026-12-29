@@ -58,6 +58,35 @@ fn write_read_only(path: str) -> i32 needs { Native } fails { Error } {
     code_of(try db.query("INSERT INTO t VALUES (1)", []))
 }
 
+fn write_source(path: str) -> i32 needs { Native } fails { Error } {
+    let db = Db.source(path)?
+    defer db.close()
+    code_of(try db.query("INSERT INTO t VALUES (1)", []))
+}
+
+test "live_inputs_are_read_only_and_never_created" {
+    provide { Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("recall-backup")?
+        defer { dir.close() ?? () }
+        let path = std.sys.Fs.resolve(dir.path())?
+        let src = "$path/input '?#.sqlite"
+        let missing = try write_source(src)
+        assert (missing is .Err(e) && e.code == 14)
+        assert !std.sys.Fs.exists(src)?
+        create(src)?
+        assert write_source(src)? == 8
+        let writer = Db.open(src, .ReadWrite)?
+        defer writer.close()
+        writer.exec("PRAGMA journal_mode=WAL; INSERT INTO t VALUES (2); BEGIN; INSERT INTO t VALUES (3)")?
+        let reader = Db.source(src)?
+        defer reader.close()
+        reader.backup("$path/copy")?
+        let copy = Db.source("$path/copy")?
+        defer copy.close()
+        assert copy.query("SELECT x FROM t", [])? == [[.Int(2)]]
+    }
+}
+
 test "refuses a missing database and writes through a read-only connection" {
     provide { Native, std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("recall-sqlite")?

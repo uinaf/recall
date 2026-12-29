@@ -8,6 +8,33 @@ home=$(cd "$home" && pwd -P)
 
 run() { env -i HOME="$home" "$bin" "$@" 2>"$home/stderr"; }
 
+snapshot() {
+  src="$home/raw '?#"
+  dst="$home/copy '?#"
+  mkdir "$src"
+  raw() { env -i HOME="$home" CODEX_HOME="$src" "$bin" snapshot codex --to "$dst"; }
+  if raw >/dev/null; then exit 1; fi
+  test ! -e "$dst"
+  sqlite3 "$src/thread_history_1.sqlite" "CREATE TABLE thread_items(thread_id TEXT, body TEXT);"
+  if raw >/dev/null; then exit 1; fi
+  test ! -e "$dst"
+  sqlite3 "$src/thread_history_1.sqlite" "INSERT INTO thread_items VALUES ('gone','raw'),('a','one'),('b','two');"
+  ln -s thread_history_1.sqlite "$src/thread_history_3.sqlite"
+  sqlite3 "$src/state_1.sqlite" "CREATE TABLE threads(id,cwd,source); INSERT INTO threads VALUES ('a','/repo','cli'),('b','/other','exec');"
+  sqlite3 "$src/state_2.sqlite" "CREATE TABLE threads(id,cwd,source); INSERT INTO threads VALUES ('b','/conflict','exec');"
+  echo broken > "$src/state_3.sqlite"
+  sqlite3 "$src/state_4.sqlite" "CREATE TABLE threads(id,cwd,source); INSERT INTO threads VALUES ('a','/partial','cli'),('gone',CAST(x'ff' AS TEXT),'cli');"
+  test "$(raw)" = '{"v":1,"histories":1,"unmapped":2,"unavailable":2}'
+  if raw >/dev/null; then exit 1; fi
+  test "$(sqlite3 -readonly "$dst/thread_history_1.sqlite" "SELECT body FROM thread_items WHERE thread_id='gone'")" = raw
+  test "$(sqlite3 -readonly "$dst/thread_projects.sqlite" 'SELECT * FROM threads ORDER BY id')" = 'a|/repo|cli
+b||
+gone||'
+  test "$(ls -A "$dst")" = 'thread_history_1.sqlite
+thread_projects.sqlite'
+  test ! -e "$home/.local/share/recall"
+}
+
 # expect STATUS OUTPUT ARGS...: standard input is passed on
 expect() {
   want_status=$1 want=$2
@@ -59,6 +86,7 @@ for ask in help -h 'help search' 'search --help' 'search -h' 'search --workspace
   [ "$left" = untouched ] || { echo "recall $ask does not only print help" >&2; exit 1; }
 done
 [ -z "$(find "$home" -mindepth 1 ! -name stderr)" ] || { echo "help wrote something" >&2; exit 1; }
+snapshot
 refused=$(error incomplete_index ',"next":"recall doctor"')
 expect 0 '{"v":1,"index":"missing","sources":[],"uncovered":[],"next":"recall index"}' doctor
 echo index | expect 4 "$refused" search --workspace /demo
