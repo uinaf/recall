@@ -84,7 +84,7 @@ Coming from cass? `recall restore` also reads what `cass archive export` wrote.
 ## Links
 
 - [Replies, errors and recovery](docs/reference.md)
-- [Contributing](CONTRIBUTING.md)
+- [Contributing](https://github.com/uinaf/recall/blob/main/CONTRIBUTING.md)
 - [Security](https://github.com/uinaf/recall/security/policy)
 - [MIT license](LICENSE)
 

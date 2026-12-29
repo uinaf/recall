@@ -9,6 +9,7 @@ want=$(cut -d' ' -f1 "$archive.sha256")
 [ "$(openssl dgst -sha256 -r "$archive" | cut -d' ' -f1)" = "$want" ] || { echo "$archive does not match its checksum" >&2; exit 1; }
 tar -xzf "$archive" -C "$dir"
 bin=$dir/$(basename "$archive" .tar.gz)/recall
+cmp docs/reference.md "$(dirname "$bin")/docs/reference.md"
 
 case "$(uname -s)" in
   Darwin)
