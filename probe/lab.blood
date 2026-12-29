@@ -77,7 +77,7 @@ fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sy
     expect(changes.is_empty(), "commit product changes before comparing HEAD")?
     let head = tool(root, "git", ["rev-parse", "HEAD"])?
     let version = tool(root, blood, ["--version"])?
-    expect(version.starts_with("blood 0.0.24 ") && sqlite.version() == "3.55.0", "review lab pins")?
+    expect(version.starts_with("blood 0.0.25 ") && sqlite.version() == "3.55.0", "review lab pins")?
     std.sys.Stdio.write_out("seed=$SEED baseline=$BASE candidate=$head compiler=$version flags=--release,--opt=3 sqlite=${sqlite.version()}\n")?
     let scratch = std.r#test.TempDir.with_prefix("recall-build")?
     defer { scratch.close() ?? () }

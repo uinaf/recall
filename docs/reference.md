@@ -91,7 +91,7 @@ An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","r
 | 7 | `busy` | Another run still writes. Try again later. |
 | 8 | `damaged` | The index is damaged. |
 
-[`Fault`](../contract/wire.blood) lists each `reason`. For `unknown_command` and `bad_arguments`, standard error also has the usage.
+[`Fault`](https://github.com/uinaf/recall/blob/main/contract/wire.blood) lists each `reason`. For `unknown_command` and `bad_arguments`, standard error also has the usage.
 
 ## Recover a damaged index
 
