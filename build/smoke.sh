@@ -23,7 +23,8 @@ snapshot() {
   sqlite3 "$src/state_1.sqlite" "CREATE TABLE threads(id,cwd,source); INSERT INTO threads VALUES ('a','/repo','cli'),('b','/other','exec');"
   sqlite3 "$src/state_2.sqlite" "CREATE TABLE threads(id,cwd,source); INSERT INTO threads VALUES ('b','/conflict','exec');"
   echo broken > "$src/state_3.sqlite"
-  test "$(raw)" = '{"v":1,"histories":1,"unmapped":2,"unavailable":1}'
+  sqlite3 "$src/state_4.sqlite" "CREATE TABLE threads(id,cwd,source); INSERT INTO threads VALUES ('a','/partial','cli'),('gone',CAST(x'ff' AS TEXT),'cli');"
+  test "$(raw)" = '{"v":1,"histories":1,"unmapped":2,"unavailable":2}'
   if raw >/dev/null; then exit 1; fi
   test "$(sqlite3 -readonly "$dst/thread_history_1.sqlite" "SELECT body FROM thread_items WHERE thread_id='gone'")" = raw
   test "$(sqlite3 -readonly "$dst/thread_projects.sqlite" 'SELECT * FROM threads ORDER BY id')" = 'a|/repo|cli

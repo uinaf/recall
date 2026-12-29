@@ -25,10 +25,15 @@ SELECT id, cwd, CASE
 FROM threads WHERE typeof(cwd)='text' AND length(cwd)>0
 """
 
-priv fn mappings(path: str) -> Vec<Vec<sqlite.Value>> needs { sqlite.Native } fails { sqlite.Error } {
+priv fn mappings(path: str) -> Vec<Vec<sqlite.Value>> needs { sqlite.Native } fails { sqlite.Error, Refusal } {
     let db = sqlite.Db.source(path)?
     defer db.close()
-    db.query(MAPPINGS, [])?
+    let rows = db.query(MAPPINGS, [])?
+    // Reject the whole state before adding any candidates from it.
+    for row in rows {
+        for value in row { if value is .Opaque { fail .BadRecord } }
+    }
+    rows
 }
 
 priv fn copy_history(mut projects: sqlite.Db, src: str, dst: str) needs { sqlite.Native } fails { sqlite.Error, Refusal } {
@@ -69,10 +74,10 @@ pub fn snapshot_codex(root: str, dir: str) -> Snapshot needs { sqlite.Native, st
         if histories == 0 { fail Refusal.Unreadable }
         for entry in entries {
             if entry.kind != .File || !numbered(entry.name, "state_") { continue }
-            let rows = mappings("$base/${entry.name}") catch { sqlite.Error { .. } => {
+            let rows = mappings("$base/${entry.name}") catch { sqlite.Error { .. } | Refusal.BadRecord => {
                 unavailable += 1
                 continue
-            } }
+            }, e => fail e }
             for row in rows {
                 let _ = db.query("INSERT OR IGNORE INTO candidates SELECT id,?2,?3 FROM threads WHERE id=?1", row)?
             }
