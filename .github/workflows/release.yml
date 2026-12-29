@@ -19,7 +19,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-track.yml@298e43ad0ae5538a837fde2d30486e6906e8fb0d # v4.30.0
+    uses: uinaf/.github/.github/workflows/plan-track.yml@fb148bcad4d3b60f6fb4b37dd6d2ba46c6348bb3 # v5.1.1
 
   build:
     name: Build on ${{ matrix.runner }}
@@ -188,7 +188,7 @@ jobs:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-track.yml@298e43ad0ae5538a837fde2d30486e6906e8fb0d # v4.30.0
+    uses: uinaf/.github/.github/workflows/publish-track.yml@fb148bcad4d3b60f6fb4b37dd6d2ba46c6348bb3 # v5.1.1
     with:
       artifact-id: ${{ needs.collect.outputs.artifact-id }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
@@ -200,7 +200,7 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/inspect-release.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@fb148bcad4d3b60f6fb4b37dd6d2ba46c6348bb3 # v5.1.1
     with:
       require-bloodletter: true
       tag: v${{ needs.plan.outputs.version }}
@@ -215,7 +215,7 @@ jobs:
     permissions:
       attestations: read
       contents: read
-    uses: uinaf/.github/.github/workflows/update-formula.yml@298e43ad0ae5538a837fde2d30486e6906e8fb0d # v4.30.0
+    uses: uinaf/.github/.github/workflows/update-formula.yml@fb148bcad4d3b60f6fb4b37dd6d2ba46c6348bb3 # v5.1.1
     secrets:
       UINAF_CI_APP_PRIVATE_KEY: ${{ secrets.UINAF_CI_APP_PRIVATE_KEY }}
     with:
