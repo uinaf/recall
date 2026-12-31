@@ -43,9 +43,9 @@ priv fn group(g: contract.Group) -> Option<contract.Group> {
 
 /// Whether `n` is the caller's session or one of its parents.
 priv fn own(rows: [Talk], caller: u64, n: u64) -> bool {
-    let cur = n
+    let cur = caller
     for _ in 0..rows.len() {
-        if cur == caller { return true }
+        if cur == n { return true }
         let next: u64 = 0
         for t in rows { if t.n == cur { next = t.parent } }
         if next == 0 { return false }
