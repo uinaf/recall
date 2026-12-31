@@ -433,6 +433,14 @@ VALUES (?1 || '/' || ?2, ?1 || '/' || ?2, 0, 'user', 'original', ?3, 17673480000
 """, [.Text(provider.clone()), .Text(name.clone()), .Text(body.clone())])?
 }
 
+/// Adds a message to session `provider`/`name`, with ID `provider`/`name`/`suffix`.
+fn append(mut s: store.Store, provider: str, name: str, suffix: str, ordinal: i64, role: str, origin: str, body: str) needs { sqlite.Native } fails { sqlite.Error } {
+    change(mut s, """
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata)
+VALUES (?1 || '/' || ?2 || '/' || ?3, ?1 || '/' || ?2, ?4, ?5, ?6, ?7, 1767348000000 + ?4, ?3, 'native', 0, '{}')
+""", [.Text(provider.clone()), .Text(name.clone()), .Text(suffix.clone()), .Int(ordinal), .Text(role.clone()), .Text(origin.clone()), .Text(body.clone())])?
+}
+
 /// The prompts about a harbour that `callers` find, in the folder and then in the rest of the repository.
 fn harbour(mut s: store.Store, callers: [(str, str)], all: bool = false) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let found = search(mut s, Scope { callers: callers.to_vec(), all, ..app("/demo") }, "harbour")?
@@ -473,50 +481,112 @@ test "an import cannot use a reused path to cross repositories or reveal a mirro
     }
 }
 
-test "the caller's own conversation leaves its place to the next best" {
+test "a caller finds its earlier prompts, not its latest question, summaries or replies" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            for i in 0..7 { talk(mut s, "codex", "t$i", "", "harbour${" filler".repeat(i)}")? }
-            talk(mut s, "codex", "far", "", "harbour far", "/demo/linked")?
-            assert harbour(mut s, [])? == ["codex/t0", "codex/t1", "codex/t2", "codex/t3", "codex/t4", "codex/far"]
-            assert harbour(mut s, [("codex", "t1")])? == ["codex/t0", "codex/t2", "codex/t3", "codex/t4", "codex/t5", "codex/far"]
-            assert harbour(mut s, [("codex", "far")])? == ["codex/t0", "codex/t1", "codex/t2", "codex/t3", "codex/t4"]
+            talk(mut s, "codex", "mine", "", "We decided the harbour cache stays local.")?
+            append(mut s, "codex", "mine", "reply", 1, "assistant", "original", "I will keep the harbour cache local.")?
+            append(mut s, "codex", "mine", "summary", 2, "system", "synthetic", "Compaction summary: harbour cache decisions.")?
+            append(mut s, "codex", "mine", "question", 3, "user", "original", "What did we decide about the harbour cache?")?
+            append(mut s, "codex", "mine", "current-reply", 4, "assistant", "original", "The current harbour cache reply.")?
+            append(mut s, "codex", "mine", "queued", 5, "user", "original", "A queued harbour cache follow-up?")?
+            change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = 'codex/mine/queued'", [])?
+            talk(mut s, "codex", "other", "", "The harbour cache stays local.")?
+            let scope = Scope { callers: [("codex", "mine")], ..app("/demo") }
+            let found = search(mut s, scope, "harbour cache")?
+            let here = ids(found)
+            assert here.contains("codex/mine") && here.contains("codex/other")
+            assert !here.contains("codex/mine/question") && !here.contains("codex/mine/queued") && !here.contains("codex/mine/reply") && !here.contains("codex/mine/summary")
+            let excerpt = ""
+            for r in found.here.results { if r.id == "codex/mine" { excerpt = r.excerpt.clone() } }
+            assert excerpt == "We decided the harbour cache stays local."
+            assert found.replies.results.len() == 1 && found.replies.results[0].id == "codex/mine"
+            assert found.replies.results[0].excerpt == "I will keep the harbour cache local."
+            let shown = read(mut s, scope, "codex/mine", .Prompt)?
+            assert shown.excerpt.text == "We decided the harbour cache stays local."
+            assert (shown.session, shown.source) == ("mine", "codex") && shown.date is .Some(_)
+            assert read(mut s, scope, "codex/mine", .Reply)?.excerpt.text == "I will keep the harbour cache local."
         }?
     }
 }
 
-test "a caller counts only for its own provider, and nested callers all count" {
+test "a queued follow-up excludes itself, not the completed prompt it continues" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            for provider in ["antigravity", "claude_code", "codex", "opencode"] { talk(mut s, provider, "same", "", "harbour of $provider")? }
-            let everyone = harbour(mut s, [])?
-            assert everyone.len() == 4
+            talk(mut s, "codex", "mine", "", "We decided the harbour cache stays local.")?
+            append(mut s, "codex", "mine", "followup", 1, "user", "original", "Continue with the harbour cache?")?
+            change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = 'codex/mine/followup'", [])?
+            append(mut s, "codex", "mine", "work", 2, "assistant", "original", "I will check the harbour cache.")?
+            let scope = Scope { callers: [("codex", "mine")], ..app("/demo") }
+            let found = search(mut s, scope, "harbour cache")?
+            let here = ids(found)
+            assert here == ["codex/mine"]
+            assert found.replies.results.len() == 1 && found.replies.results[0].id == "codex/mine"
+        }?
+    }
+}
+
+test "a caller finds its earlier prompt in another workspace while strangers stay out" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            talk(mut s, "codex", "away", "", "We chose the harbour away.", "/outside")?
+            append(mut s, "codex", "away", "latest", 1, "user", "original", "What about the harbour away?")?
+            talk(mut s, "codex", "stranger", "", "The harbour stranger decision.", "/outside")?
+            change(mut s, "UPDATE sessions SET repository = 'a.b/other' WHERE native_id IN ('away', 'stranger')", [])?
+            let scope = Scope { callers: [("codex", "away")], ..app("/demo") }
+            let found = search(mut s, scope, "harbour away")?
+            assert ids(found).is_empty()
+            let away = [r.id.clone() for r in found.elsewhere.results]
+            assert away == ["codex/away"]
+            assert found.elsewhere.results[0].folder == .Some("/outside")
+            assert read(mut s, scope, "codex/away", .Prompt)?.excerpt.text == "We chose the harbour away."
+            for r in search(mut s, scope, "harbour stranger")?.elsewhere.results { assert r.id != "codex/stranger" }
+            assert search(mut s, demo(false), "harbour away")?.elsewhere.results.is_empty()
+            change(mut s, "UPDATE sources SET detached = 1 WHERE id = 'codex'", [])?
+            let archived = search(mut s, scope, "harbour away")?
+            assert ids(archived).is_empty() && archived.elsewhere.results.len() == 1 && archived.elsewhere.results[0].id == "codex/away"
+            assert read(mut s, scope, "codex/away", .Prompt)?.excerpt.text == "We chose the harbour away."
+            for r in search(mut s, scope, "harbour stranger")?.elsewhere.results { assert r.id != "codex/stranger" }
+        }?
+    }
+}
+
+test "a caller counts only for its own provider, and parents count" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
             for provider in ["antigravity", "claude_code", "codex", "opencode"] {
-                assert harbour(mut s, [(provider.clone(), "same")])? == [id.clone() for id in everyone if id != "$provider/same"]
+                talk(mut s, provider, "same", "", "harbour old $provider")?
+                append(mut s, provider, "same", "latest", 1, "user", "original", "harbour question $provider")?
             }
-            assert harbour(mut s, [("codex", "same"), ("opencode", "same")])?.len() == 2
-            for unknown in ["", "nobody", "SAME", "same ", "' OR 1 --", "%", "é"] { assert harbour(mut s, [("codex", unknown.clone())])? == everyone }
+            let asked = Scope { callers: [("codex", "same")], ..app("/demo") }
+            let latest = ids(search(mut s, asked, "question")?)
+            assert latest.len() == 3 && !latest.contains("codex/same/latest") && latest.contains("claude_code/same/latest")
+            let old = ids(search(mut s, asked, "old")?)
+            assert old.len() == 4 && old.contains("codex/same")
+            let unknown = Scope { callers: [("codex", "nobody")], ..app("/demo") }
+            assert ids(search(mut s, unknown, "question")?).len() == 4
+            assert ids(search(mut s, asked, "harbour old")?).contains("codex/same")
         }?
     }
 }
 
-test "a subagent leaves out its whole conversation, and a copy of that conversation stays" {
+test "a subagent reaches its parent's earlier human prompt, and a fork stays ordinary" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
-            talk(mut s, "codex", "a-root", "", "harbour")?
-            talk(mut s, "codex", "child", "a-root", "harbour one")?
-            talk(mut s, "codex", "grandchild", "child", "harbour one two")?
-            talk(mut s, "codex", "sibling", "a-root", "harbour one two three")?
-            talk(mut s, "codex", "orphan", "gone", "harbour one two three four")?
-            talk(mut s, "codex", "fork", "", "harbour")?
-            assert harbour(mut s, [])? == ["codex/a-root", "codex/fork"]
-            assert !search(mut s, Scope { callers: [("codex", "fork")], ..app("/demo") }, "harbour")?.here.results[0].possible_mirror
-            for name in ["a-root", "child", "grandchild", "sibling"] {
-                assert harbour(mut s, [("codex", name.clone())])? == ["codex/fork"]
-                assert harbour(mut s, [("codex", name.clone())], true)? == ["codex/fork", "codex/orphan"]
-            }
-            assert harbour(mut s, [("codex", "fork")])? == ["codex/a-root"]
-            assert harbour(mut s, [("codex", "orphan")], true)?.len() == 5
+            talk(mut s, "codex", "a-root", "", "harbour root earlier")?
+            append(mut s, "codex", "a-root", "latest", 1, "user", "original", "harbour root latest")?
+            talk(mut s, "codex", "child", "a-root", "harbour child task")?
+            talk(mut s, "codex", "fork", "", "harbour fork")?
+            let everyone = harbour(mut s, [])?
+            assert everyone.contains("codex/a-root") && everyone.contains("codex/a-root/latest") && everyone.contains("codex/fork")
+            assert !everyone.contains("codex/child")
+            let from_child = harbour(mut s, [("codex", "child")])?
+            assert from_child.contains("codex/a-root") && from_child.contains("codex/fork")
+            assert !from_child.contains("codex/a-root/latest") && !from_child.contains("codex/child")
+            let from_root = harbour(mut s, [("codex", "a-root")])?
+            assert from_root.contains("codex/a-root") && from_root.contains("codex/fork") && !from_root.contains("codex/a-root/latest")
+            let from_fork = harbour(mut s, [("codex", "fork")])?
+            assert !from_fork.contains("codex/fork") && from_fork.contains("codex/a-root") && from_fork.contains("codex/a-root/latest")
         }?
     }
 }
@@ -533,11 +603,11 @@ test "parents that form a circle end the walk" {
     }
 }
 
-test "a caller can still read its own conversation" {
+test "a caller finds and reads its own earlier prompt" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             let scope = Scope { callers: [("codex", "s2")], ..demo(false) }
-            assert ids(search(mut s, scope, "index local")?) == []
+            assert ids(search(mut s, scope, "index local")?) == [ASKED]
             assert read(mut s, scope, ASKED, .Prompt)?.excerpt == Excerpt { text: "Keep the index local?" }
         }?
     }

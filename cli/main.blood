@@ -95,7 +95,9 @@ priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys
         "read" => {
             let request = parse(args[1..])?
             let .Some(id) = request.id else { fail wrong(.BadArguments) }
-            read(within(request)?, id, request.part ?? .Prompt, request.from ?? 0)?
+            let scope = within(request)?
+            scope.callers = callers()
+            read(scope, id, request.part ?? .Prompt, request.from ?? 0)?
         }
         "doctor" => {
             if args.len() != 1 { fail wrong(.BadArguments) }

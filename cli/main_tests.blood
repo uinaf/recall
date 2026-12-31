@@ -141,7 +141,7 @@ test "a read shows one part of the turn" {
     }
 }
 
-test "a search leaves out the session that each harness names" {
+test "a search finds earlier turns of the session each harness names and leaves out its latest prompt" {
     let harnesses: [(str, str); 4] = [
         ("OPENCODE_SESSION_ID", "opencode"), ("CLAUDE_CODE_SESSION_ID", "claude_code"),
         ("CODEX_THREAD_ID", "codex"), ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
@@ -149,6 +149,10 @@ test "a search leaves out the session that each harness names" {
     provide { std.sys.Host, sqlite.Native } {
         in_folder() { home =>
             assert failure_of(home, "restore fixtures/common/archive-v1.jsonl --to $home/index".split(" ")) == .None
+            let db = sqlite.Db.open("$home/index/index.db", .ReadWrite)?
+            let done = try db.query("UPDATE messages SET body = 'Keep the index local now?' WHERE id = 'm20ad2e2d0ff6c611'", [])
+            db.close()
+            assert done is .Ok(_)
             for (_, provider) in harnesses {
                 let db = sqlite.Db.open("$home/index/index.db", .ReadWrite)?
                 let done = try db.query("UPDATE sources SET provider = ?", [.Text(provider.clone())])
@@ -162,11 +166,31 @@ test "a search leaves out the session that each harness names" {
                             std.sys.Env.Test.set(variable, id)
                             std.sys.Stdio.Capture.feed_text("index local")
                             let reply = answer(["search", "--workspace", "/demo"])?
-                            assert reply.contains("\"session\":\"s2\"") == (owner != provider || id != "s2")
+                            let asked = reply.contains("\"id\":\"ma5612005b1fe4107\"")
+                            let latest = reply.contains("\"id\":\"m20ad2e2d0ff6c611\"")
+                            let own = owner == provider && id == "s2"
+                            assert asked && latest == !own
                             assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
                         }
                     }
                 }
+            }
+        }?
+    }
+}
+
+test "a read uses the caller to open its earlier prompt in another workspace" {
+    provide { std.sys.Host, sqlite.Native } {
+        in_folder() { home =>
+            assert failure_of(home, "restore fixtures/common/archive-v1.jsonl --to $home/index".split(" ")) == .None
+            provide { std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture } {
+                std.sys.Env.Test.set("HOME", home)
+                std.sys.Env.Test.set("RECALL_HOME", "$home/index")
+                let refused = try answer(["read", "ma5612005b1fe4107", "--workspace", "/demo/other"])
+                assert refused == .Err(Failed { code: .Unavailable })
+                std.sys.Env.Test.set("CODEX_THREAD_ID", "s2")
+                let reply = answer(["read", "ma5612005b1fe4107", "--workspace", "/demo/other"])?
+                assert reply.contains("\"session\":\"s2\"") && reply.contains("\"excerpt\":\"Keep the index local?\"")
             }
         }?
     }
