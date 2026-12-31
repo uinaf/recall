@@ -170,6 +170,22 @@ test "a shorter replay cannot widen repository scope for later messages" {
     }
 }
 
+test "an empty session can also gain a repository" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, dir =>
+            s.update() { mut s =>
+                s.replace_session(store.Session { source_id: "local-1", native_id: "empty", workspace: "/demo", parent_native_id: .None, origin: .Root }, [])?
+            }?
+            let copy = store.Store.create("$dir-copy.db")?
+            defer copy.close()
+            let _ = merge(mut copy, export(mut s, dir)?.path)?
+            s.update() { mut s => s.put_recorded("local-1", "empty", "example.org/app")? }?
+            let _ = merge(mut copy, export(mut s, dir)?.path)?
+            assert copy.ask("SELECT repository, evidence FROM sessions WHERE native_id = 'empty'", [])? == [[.Text("example.org/app"), .Text("recorded")]]
+        }?
+    }
+}
+
 test "detached workspaces neither supply nor receive repository guesses" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, _dir =>

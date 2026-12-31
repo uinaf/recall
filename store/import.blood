@@ -48,7 +48,13 @@ pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) nee
                 maybe_text(old[3])? != parent_id || old[4] != wire(origin) { fail .Collision }
             if repository is .Some(name) && evidence is .Some(how) {
                 if old[5] != .Null && text(old[5])? != name { fail .Collision }
-                if !locked && old[5] == .Null { incoming.repositories.insert(id.clone(), (name.clone(), how)) }
+                if !locked && old[5] == .Null {
+                    if s.db.query("SELECT 1 FROM messages WHERE session_id = ? LIMIT 1", [.Text(id.clone())])?.is_empty() {
+                        supply_repository(mut s, id, name, how)?
+                    } else {
+                        incoming.repositories.insert(id.clone(), (name.clone(), how))
+                    }
+                }
             }
             if locked { let _ = incoming.protected_sessions.insert(id.clone()) }
         }
@@ -77,8 +83,12 @@ pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) nee
             }
             // A shorter replay cannot establish repository scope for messages it never saw.
             if incoming.remaining.is_empty() && incoming.repositories.remove(session_id) is .Some((name, how)) {
-                write(mut s.db, "UPDATE sessions SET repository = ?, evidence = ? WHERE id = ?", [.Text(name.clone()), wire(how), .Text(session_id.clone())])?
+                supply_repository(mut s, session_id, name, how)?
             }
         }
     }
+}
+
+priv fn supply_repository(mut s: Store, id: str, name: str, how: contract.Evidence) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    write(mut s.db, "UPDATE sessions SET repository = ?, evidence = ? WHERE id = ?", [.Text(name.clone()), wire(how), .Text(id.clone())])?
 }
