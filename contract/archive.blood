@@ -127,7 +127,8 @@ priv fn Checker.accept(mut c: Checker, record: Record, text: str) fails { Archiv
             c.listed = sources.clone()
             c.version = v
         }
-        .Source { id, .. } => {
+        .Source { id, freshness, detached, .. } => {
+            if c.version < 3 && (freshness.is_some() || detached.is_some()) { fail c.refuse(.Malformed) }
             c.enter(SOURCE, key(id, 0, ""))?
             if c.listed.get_view(c.counts.source) is .Some(want) && want == id {} else { fail c.refuse(.BrokenReference) }
             let _ = c.sources.insert(id.clone())

@@ -128,12 +128,26 @@ priv fn committed(mut db: sqlite.Db) -> i64 needs { sqlite.Native } fails { sqli
 
 /// Runs `body` as the only writer and commits a new generation. If `body` fails, nothing changes.
 pub fn Store.update<T>(mut s: Store, body: |mut Store| -> T from { body } fails E) -> T needs { sqlite.Native } fails { sqlite.Error, E } requires !s.updating {
+    s.commit(false, body)?
+}
+
+/// Replaying an archive with no new evidence leaves the exported generation and digest stable.
+pub fn Store.import_records<T>(mut s: Store, body: |mut Store| -> T from { body } fails E) -> T needs { sqlite.Native } fails { sqlite.Error, E } requires !s.updating {
+    s.commit(true, body)?
+}
+
+priv fn Store.commit<T>(mut s: Store, skip_unchanged: bool, body: |mut Store| -> T from { body } fails E) -> T needs { sqlite.Native } fails { sqlite.Error, E } requires !s.updating {
     s.db.exec("BEGIN IMMEDIATE")?
     s.updating = true
     defer { s.updating = false }
     errdefer { let _ = try s.db.exec("ROLLBACK") }
     s.db.exec("UPDATE state SET generation = generation + 1")?
+    let changes = if skip_unchanged { s.db.query("SELECT total_changes()", [])? } else { [] }
     let out = body(mut s)?
-    s.db.exec("COMMIT")?
+    if skip_unchanged && changes == s.db.query("SELECT total_changes()", [])? {
+        s.db.exec("ROLLBACK")?
+    } else {
+        s.db.exec("COMMIT")?
+    }
     out
 }

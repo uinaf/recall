@@ -25,6 +25,7 @@ depends = ["check"]
 run = [
   "blood build --db .blood/smoke --dev recall.main -o dist/dev/recall",
   "build/smoke.sh dist/dev/recall",
+  "build/import.sh dist/dev/recall",
 ]
 
 [tasks.privacy]

@@ -1,6 +1,8 @@
 namespace probe
 
 priv const BASE: str = "a54eba31ccb35f6d009a358e5aa279612e0f7bff"
+/// Last probe for the baseline's wire format and collapsed fork results.
+priv const BASE_PROBE: str = "d4883cd4ff51fd0ad4ee9d09b7abcc23b22e275f"
 priv const FALLBACK: str = "weak elsewhere after strong here"
 priv const LEAK: str = "disclosed synthetic value across replies"
 
@@ -64,7 +66,7 @@ priv fn check_binary(bin: str, mode: str, expected: str = "") needs { sqlite.Nat
     std.sys.Stdio.write_out("ok mode=$mode calls=${c.calls} detected='$failure'\n")?
 }
 
-priv fn both(bin: str) needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
+fn both(bin: str) needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
     check_binary(bin, "search")?
     check_binary(bin, "privacy")?
 }
@@ -87,12 +89,22 @@ fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sy
     checkout.unpack(base, BASE)?
     checkout.unpack(path, head)?
     let baseline = build(base, blood, "baseline")?
-    both(baseline)?
+    let legacy = scratch.join("legacy")?
+    checkout.unpack(legacy, BASE_PROBE)?
+    let _ = plant("$legacy/probe/main.blood", "let args = std.os.args()", """
+let args = std.os.args()
+    if args.len() == 1 {
+        provide { sqlite.Native } { both(args[0])? }
+        return 0
+    }
+""")?
+    let _ = tool(legacy, blood, ["build", "--dev", "probe.main", "-o", "$legacy/check"])?
+    std.sys.Stdio.write_out("${tool(legacy, "$legacy/check", [baseline.clone()])?}\n")?
     let candidate = build(path, blood, "candidate")?
     both(candidate)?
     if args[1] == "timing" {
         let query = "$path/query/query.blood"
-        let scan = "gather(mut s, \"prompts\", \"SELECT 1 WHERE 0\", HERE, params[..3])?"
+        let scan = "gather(mut s, \"prompts\", HERE, params[..3])?"
         let original = plant(query, scan, "${scan.replace("\"prompts\"", "\"redundant\"")}\n        $scan")?
         let slow = build(path, blood, "extra-scan")?
         both(slow)?

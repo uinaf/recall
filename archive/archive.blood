@@ -65,7 +65,7 @@ priv fn Contents.new() -> Contents { Contents { agents: Map.new(), names: Map.ne
 
 priv fn Contents.add(mut c: Contents, r: contract.Record) {
     match r {
-        .Source { id, provider } => c.agents.insert(id.clone(), provider.clone()),
+        .Source { id, provider, detached, .. } => c.agents.insert(id.clone(), if detached == .Some(true) { "import:$id" } else { provider.clone() }),
         .Session { id, source_id, native_id, .. } => c.names.insert(id.clone(), "${c.agents.get_cloned(source_id) ?? ""}/$native_id"),
         .Message { session_id, .. } => c.sizes.insert(session_id.clone(), (c.sizes.get_cloned(session_id) ?? 0) + 1),
         _ => {}
@@ -114,7 +114,8 @@ priv fn ready(mut s: store.Store) -> u64 needs { sqlite.Native } fails { sqlite.
     let gaps: u64 = 0
     for source in sources {
         if source.root is .None || source.read_ms is .Some(_) { usable = true }
-        gaps += source.missing() catch { std.json.Bad { .. } => fail store.Problem.Corrupt }
+        let missing = source.missing() catch { std.json.Bad { .. } => fail store.Problem.Corrupt }
+        gaps = std.u64.saturating_add(gaps, missing)
     }
     if !usable { fail .Incomplete }
     gaps
@@ -173,6 +174,14 @@ pub fn restore(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, 
         s.each_record() { r => content(mut after, r) }?
         if before.finish() != after.finish() { fail store.Problem.Corrupt }
         receipt
+    }?
+}
+
+/// Check the same stream we apply. A late error, including a bad trailer, rolls back all sources.
+pub fn merge(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
+    s.import_records() { mut s =>
+        let incoming = store.Import.new()
+        scan(path) { r => incoming.accept(mut s, r)? }?
     }?
 }
 

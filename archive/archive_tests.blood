@@ -79,6 +79,67 @@ test "an export is private, checked and equal to its source" {
     }
 }
 
+test "a version 2 archive restores without inventing freshness" {
+    provide { sqlite.Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("recall-v2")?
+        defer { dir.close() ?? () }
+        let s = store.Store.create(dir.join("index.db")?)?
+        defer s.close()
+        let path = "fixtures/common/archive-v2.jsonl"
+        let _ = restore(mut s, path)?
+        let out = export(mut s, dir.join("archives")?)?
+        let want = std.sys.Fs.read_text(path)?.lines()
+        let got = std.sys.Fs.read_text(out.path)?.lines()
+        assert got[0].contains("\"v\":3")
+        assert got[1..got.len() - 1] == want[1..want.len() - 1]
+    }
+}
+
+test "freshness survives restore and export without local scan details" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, dir =>
+            s.update() { mut s =>
+                s.put_source("local-1", "codex", .Some("/private-root"))?
+                s.put_checkpoint("local-1", "stream", "private-cursor")?
+                s.put_scan("local-1", .Some(10), "private-fingerprint", "[]")?
+                s.put_scan("local-1", .Some(20), "private-fingerprint", "[{\"session\":\"private-gap\",\"reason\":\"diverged\"},{\"session\":\"y\",\"reason\":\"shrunk\"}]")?
+                s.restore(.Source { id: "remote", provider: "codex", freshness: .None, detached: .Some(true) })?
+            }?
+            let out = export(mut s, dir)?
+            let text = std.sys.Fs.read_text(out.path)?
+            assert !text.contains("private-")
+            let lines = text.lines()
+            assert lines[1] == "{\"type\":\"source\",\"id\":\"local-1\",\"provider\":\"codex\",\"freshness\":{\"read_ms\":20,\"complete_ms\":10,\"gaps\":1}}"
+            assert lines[2] == "{\"type\":\"source\",\"id\":\"remote\",\"provider\":\"codex\",\"detached\":true}"
+            let copy = store.Store.create("$dir-copy.db")?
+            defer copy.close()
+            let _ = restore(mut copy, out.path)?
+            for source in copy.sources()? { assert source.root.is_none() }
+            assert copy.checkpoint("local-1", "stream")? == .None
+            assert copy.ask("SELECT 1 FROM scans", [])?.is_empty()
+            let again = std.sys.Fs.read_text(export(mut copy, "$dir-copy")?.path)?.lines()
+            assert again[1..again.len() - 1] == lines[1..lines.len() - 1]
+        }?
+    }
+}
+
+test "detached workspaces neither supply nor receive repository guesses" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, _dir =>
+            s.update() { mut s =>
+                s.restore(.Source { id: "local-1", provider: "codex", freshness: .None, detached: .Some(true) })?
+                s.put_recorded("local-1", "s2", "example.org/remote")?
+                s.put_source("here", "codex", .Some("/here"))?
+                s.replace_session(store.Session { source_id: "here", native_id: "a", workspace: "/demo", parent_native_id: .None, origin: .Root }, [])?
+            }?
+            assert s.unsettled()? == [store.Place { workspace: "/demo", recorded: [] }]
+            s.update() { mut s => s.put_repository("/demo", .Some("example.org/here"), .Inferred)? }?
+            assert s.ask("SELECT 1 FROM sessions WHERE source_id = 'local-1' AND evidence = 'inferred'", [])?.is_empty()
+            assert s.ask("SELECT 1 FROM sessions WHERE source_id = 'here' AND repository = 'example.org/here'", [])?.len() == 1
+        }?
+    }
+}
+
 test "keeps the newest two archives and never reuses a number" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, dir =>

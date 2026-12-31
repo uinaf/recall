@@ -1,0 +1,75 @@
+namespace store
+
+/// Sources attached to an adapter can occur in a round trip. They may be checked, never extended.
+/// The archive checker supplies sessions before messages, then messages in ordinal order.
+pub struct Import {
+    priv protected_sources: Set<str>
+    priv protected_sessions: Set<str>
+    priv current: Option<str>
+    priv remaining: Vec<u64>
+}
+
+pub fn Import.new() -> Import {
+    Import { protected_sources: Set.new(), protected_sessions: Set.new(), current: .None, remaining: [] }
+}
+
+/// Accept an existing session only if one history is a prefix of the other. A matching citation
+/// alone says nothing about its text, scope or position. Never splice a fork onto an existing turn.
+pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    match r {
+        .Header { .. } | .Trailer { .. } => {}
+        .Source { id, provider, freshness, .. } => {
+            let key: sqlite.Value = .Text(id.clone())
+            let rows = s.db.query("SELECT provider, root FROM sources WHERE id = ?", [key.clone()])?
+            if rows.is_empty() {
+                write(mut s.db, "INSERT INTO sources(id, provider, detached) VALUES (?, ?, 1)", [key.clone(), .Text(provider.clone())])?
+            } else {
+                if text(rows[0][0])? != provider { fail .Collision }
+                if rows[0][1] != .Null {
+                    let _ = incoming.protected_sources.insert(id.clone())
+                    return
+                }
+                // An older restore can already hold this origin without a live binding.
+                write(mut s.db, "UPDATE sources SET detached = 1 WHERE id = ? AND detached = 0", [key])?
+            }
+            if freshness is .Some(f) { s.put_imported(id, f)? }
+        }
+        .Session { id, source_id, native_id, workspace, parent_id, origin, repository, .. } => {
+            let locked = incoming.protected_sources.contains(source_id)
+            let rows = s.db.query("SELECT source_id, native_id, workspace, parent_id, origin, repository FROM sessions WHERE id = ?", [.Text(id.clone())])?
+            if rows.is_empty() {
+                if locked { fail .Collision }
+                s.restore(r)?
+                return
+            }
+            let old = rows[0].clone()
+            if text(old[0])? != source_id || text(old[1])? != native_id || text(old[2])? != workspace ||
+                maybe_text(old[3])? != parent_id || old[4] != wire(origin) ||
+                (repository.is_some() && maybe_text(old[5])? != repository) { fail .Collision }
+            if locked { let _ = incoming.protected_sessions.insert(id.clone()) }
+        }
+        .Message { id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata } => {
+            if incoming.current != .Some(session_id.clone()) {
+                incoming.current = .Some(session_id.clone())
+                incoming.remaining.clear()
+                for row in s.db.query("SELECT ordinal FROM messages WHERE session_id = ? ORDER BY ordinal DESC", [.Text(session_id.clone())])? {
+                    incoming.remaining.push(natural(row[0])?)
+                }
+            }
+            if incoming.remaining.is_empty() {
+                if incoming.protected_sessions.contains(session_id) { fail .Collision }
+                s.restore(r)?
+                return
+            }
+            let m = Message { native_key: native_key.clone(), ordinal, role, origin, body: body.clone(), time_ms, metadata: metadata.clone(), kind, partial }
+            if (incoming.remaining.pop() ?? 0) != ordinal { fail .Collision }
+            if s.holds(session_id, id, m)? { return }
+            // A damaged transcript marks even unchanged messages partial. Keep the better copy.
+            m.partial = !partial
+            if !s.holds(session_id, id, m)? { fail .Collision }
+            if !partial && !incoming.protected_sessions.contains(session_id) {
+                write(mut s.db, "UPDATE messages SET partial = 0 WHERE id = ?", [.Text(id.clone())])?
+            }
+        }
+    }
+}

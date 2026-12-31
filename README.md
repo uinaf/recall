@@ -71,6 +71,11 @@ archive:
 recall export ~/recall-archives
 ```
 
+To search another computer's history alongside yours, bring a trusted export
+here as a private local file. Run `recall import ~/incoming/recall-000001.jsonl`
+and use your usual `search` and `read` commands. Repeat for each new export.
+`recall doctor` shows when each source was last read. See [import and freshness](docs/reference.md#import-and-freshness).
+
 On a new machine, restore the archive before the first `recall index`:
 
 ```sh

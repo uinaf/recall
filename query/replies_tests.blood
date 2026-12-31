@@ -27,7 +27,7 @@ test "finds what the agent wrote and cites the prompt" {
             let found = search(mut s, demo(false), "harbour lights")?
             assert found.here.results.is_empty() && found.elsewhere.results.is_empty()
             assert found.replies == Matches { results: [contract.Reference {
-                id: ASKED, session: "s2", source: "codex", index: 4, date: .Some("2026-01-02T10:00:00Z"),
+                id: ASKED, session: "s2", source: "codex", source_id: "local-1", index: 4, date: .Some("2026-01-02T10:00:00Z"),
                 excerpt: "The harbour lights need SQLite.", from: .Some(14),
             }] }
             assert read(mut s, demo(false), ASKED, .Replies, 14)?.excerpt.text.starts_with("The harbour lights need SQLite.")
@@ -71,7 +71,7 @@ test "a turn goes on after a queued prompt and ends at a command, as in a read" 
     }
 }
 
-test "searches the replies of the whole repository, and a copy counts once" {
+test "searches replies across the repository and keeps both mirrored turns, local first on ties" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             add(mut s, OTHER, "there", "The harbour lights")?
@@ -84,32 +84,38 @@ test "searches the replies of the whole repository, and a copy counts once" {
             change(mut s, "UPDATE messages SET time_ms = (SELECT time_ms FROM messages WHERE id = ?1) WHERE id = ?2", [.Text(ASKED), .Text(OTHER)])?
             change(mut s, "UPDATE messages SET time_ms = (SELECT time_ms FROM messages WHERE id = 'extra-0') WHERE id = 'there'", [])?
             for (folder, id) in [("/demo", ASKED), ("/demo/other", OTHER)] {
-                let one = search(mut s, app(folder), "harbour lights")?.replies.results
-                assert one.len() == 1 && one[0].id == id && one[0].folder is .None
+                let hits = search(mut s, app(folder), "harbour lights")?.replies.results
+                assert hits.len() == 2 && hits[0].id == id && hits[0].folder is .None
+                assert hits[1].id != id && hits[1].folder is .Some(_)
+                assert hits[0].possible_mirror && hits[1].possible_mirror
                 change(mut s, "UPDATE sessions SET repository = 'a.b/app', evidence = 'git' WHERE workspace = '/demo'", [])?
             }
             add(mut s, "there", "later", "The harbour lights went out")?
             add(mut s, "extra-0", "later-here", "Nothing else")?
             assert said(mut s, app("/demo"), "harbour went")? == [OTHER]
-            assert said(mut s, app("/demo"), "harbour lights")?.len() == 1
+            assert said(mut s, app("/demo"), "harbour lights")?.len() == 2
         }?
     }
 }
 
-test "weak replies never join strong matches" {
+test "replies qualify independently of strong local and nearby prompts" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             let weak = search(mut s, demo(false), "SQLite absent")?
             assert weak.here.results.is_empty() && weak.replies.weak && weak.replies.results.len() == 1
             assert search(mut s, demo(false), "index SQLite")?.replies.weak
-            assert search(mut s, demo(false), "index local SQLite")?.replies == Matches { results: [] }
+            let both = search(mut s, demo(false), "index local SQLite")?
+            assert ids(both) == [ASKED] && !both.here.weak && both.replies.weak
+            assert both.replies.results.len() == 1 && both.replies.results[0].id == ASKED
             let strong = search(mut s, demo(false), "index yes SQLite")?
             assert strong.here.weak && !strong.replies.weak && strong.replies.results.len() == 1
             assert search(mut s, demo(false), "index local yes SQLite")?.replies.results.len() == 1
             assert !search(mut s, demo(false), "SQLite")?.replies.weak
             share(mut s)?
             say(mut s, OTHER, "Over there")?
-            assert search(mut s, app("/demo"), "over there SQLite")?.replies == Matches { results: [] }
+            let near = search(mut s, app("/demo"), "over there SQLite")?
+            assert near.elsewhere.results.len() == 1 && !near.elsewhere.weak
+            assert near.replies.weak && near.replies.results[0].id == ASKED
         }?
     }
 }

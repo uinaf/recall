@@ -9,6 +9,7 @@ In both `recall search` and `recall read`:
 | Field | Meaning |
 | --- | --- |
 | `session`, `source`, `date` | The conversation, the agent it ran in and the time of the prompt. |
+| `source_id` | The source's `id` in `recall doctor`. Use `id` on the result itself for `recall read`. |
 | `snapshot` | Anything newer than this time may be missing. With `unknown`, anything may be missing. |
 | `[hidden]` | Something that may be a secret stood here. A value that one message calls a secret is hidden in the whole conversation, and a search does not find hidden text. Recall can miss a secret, so treat all text as private. |
 
@@ -22,7 +23,8 @@ In `recall search`:
 | `excerpt` | The part of the prompt, or in `replies` of the agent's message, that matches best. |
 | `folder` | Where a conversation in `elsewhere` or `replies` ran, when that is not the given folder. |
 | `from` | Where the agent's message that matches starts. `recall read ID --replies --from N` shows it. Absent when that is the start. |
-| `weak` | No text in this group has two of the keywords, so each result has only one. `elsewhere` and `replies` show weak results only when the groups before them have no strong ones. |
+| `weak` | Each result matches only one of the keywords. Strong local prompts suppress weak `elsewhere` prompts. Replies qualify independently. |
+| `possible_mirror` | Another visible session has the same prompt at the same millisecond. It may be a copy or a fork. Read each citation separately. |
 
 In `recall read`:
 
@@ -36,6 +38,30 @@ In `recall read`:
 `session`, `source` and `date` always describe the prompt `ID`, also with `--reply`, `--replies` or `--before`.
 
 In `recall export`, `gaps` is the number of conversations that Recall could not read. The archive has what the index knew before.
+
+### Import and freshness
+
+1. On each computer run `recall index`, then `recall export DIR`. Keep each computer's exports in its own private directory. The receipt gives the `path`, `sha256` of the records before the trailer and `counts` of source, session and message records. Copies and forks can have different IDs. Counts cannot tell you how many conversations are unique.
+2. Transfer only approved files. Archives contain unredacted text. `recall verify FILE` checks structure, IDs, counts and digest. Anyone who can rewrite a file can replace its digest too. Authenticate the sender and protect the file outside Recall.
+3. Run `recall import FILE` for each local Recall archive. It verifies the records in the same transaction that adds them to the selected index. It returns the archive receipt; counts describe the input. After interruption, run the same command again. Use `restore` only for an empty destination.
+
+Imports keep the original citations. Different sources can use the same native session ID.
+Within one source and session the shorter history must match the start of the longer one.
+Replaying an older export keeps later messages. A conflict cancels the entire import;
+keep both files and inspect them in separate temporary indexes. Imported sources stay
+detached from live agent folders, even after another export and restore.
+
+For monitoring, save the expected `sources[].id` values from each producer's `recall doctor`
+outside Recall. Local IDs use the agent name and random bytes. Rebuilding an index can
+change them. Match by ID across computers, never by folder or provider alone.
+
+- An absent ID is missing. `detached: true` identifies an explicit import.
+- `read_ms` and `complete_ms` are Unix milliseconds at the source. Compare the last complete
+  scan with your own age limit. Flag absent or future times for inspection. Import time
+  never refreshes either value. Older archives can have unknown times.
+- `complete: false` or a nonzero imported `gap_count` calls for inspection. Imported gaps
+  have a count only. A locally current index cannot tell whether another computer has
+  newer history. Keep the full doctor output private: local sources include paths.
 
 ### Raw Codex recovery
 
@@ -103,7 +129,7 @@ An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","r
 | 3 | `no_reply` | The agent said nothing there. |
 | 4 | `incomplete_index` | No history has been read yet. |
 | 5 | `invalid_archive` | The archive is damaged, empty or not an archive. |
-| 6 | `conflict` | A skill that recall did not write, or that you edited, is in the way. |
+| 6 | `conflict` | An import conflicts with stored history, or a skill that recall did not write or that you edited is in the way. |
 | 7 | `busy` | Another run still writes. Try again later. |
 | 8 | `damaged` | The index is damaged. |
 

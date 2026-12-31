@@ -52,7 +52,7 @@ find_id() { printf '%s\n' "$1" | run search --workspace "$2" ${3:-} | sed -n 's/
 refused_input() { error invalid_input ",\"reason\":\"$1\""; }
 
 # read_as ID THREAD EXCERPT
-read_as() { printf '{"v":1,"id":"%s","session":"00000000-0000-4000-8000-00000000000%s","source":"codex","date":"2026-01-02T10:00:00Z","excerpt":"%s"}' "$1" "$2" "$3"; }
+read_as() { printf '{"v":1,"id":"%s","session":"00000000-0000-4000-8000-00000000000%s","source":"codex","source_id":"%s","date":"2026-01-02T10:00:00Z","excerpt":"%s"}' "$1" "$2" "$source_id" "$3"; }
 
 error() { printf '{"v":1,"error":{"code":"%s"%s}}' "$1" "${2:-}"; }
 
@@ -118,13 +118,15 @@ END
 run index >"$home/reply"
 grep -q '"index":"current"' "$home/reply" || { cat "$home/reply" "$home/stderr" >&2; exit 1; }
 
+source_id=$(sed -n 's/.*"id":"\(codex-[a-f0-9]*\)".*/\1/p' "$home/reply")
 asked=$(find_id 'index local' /demo)
 expect 0 "$(read_as "$asked" 1 "Keep the index local?")" read "$asked" --workspace /demo
 expect 0 "$(read_as "$asked" 1 "Yes. Use SQLite.")" read "$asked" --workspace /demo/ --reply
-echo 'index local' | expect 0 "{\"v\":1,\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\",\"excerpt\":\"Keep the index local?\"}]}" search --workspace /demo
+ref="\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"source_id\":\"$source_id\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\""
+echo 'index local' | expect 0 "{\"v\":1,\"results\":[{$ref,\"excerpt\":\"Keep the index local?\",\"possible_mirror\":false}]}" search --workspace /demo
 expect 0 "$(read_as "$asked" 1 "Keep the index local?")" read "$asked" --workspace /./demo//.
 echo 'child' | expect 0 '{"v":1,"results":[]}' search --workspace /demo
-echo 'yes sqlite' | expect 0 "{\"v\":1,\"results\":[],\"replies\":{\"results\":[{\"id\":\"$asked\",\"session\":\"00000000-0000-4000-8000-000000000001\",\"source\":\"codex\",\"index\":1,\"date\":\"2026-01-02T10:00:00Z\",\"excerpt\":\"Yes. Use SQLite.\"}]}}" search --workspace /demo
+echo 'yes sqlite' | expect 0 "{\"v\":1,\"results\":[],\"replies\":{\"results\":[{$ref,\"excerpt\":\"Yes. Use SQLite.\",\"possible_mirror\":false}]}}" search --workspace /demo
 for word in --help -h help; do
   echo "$word" | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 done
@@ -133,7 +135,7 @@ done
 linked=$(find_id linked "$home/link")
 expect 0 "$(read_as "$linked" 4 "It is kept." | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --reply
 expect 0 "$(read_as "$linked" 4 'I will look.\n\nIt is kept.' | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --replies
-echo 'is kept' | run search --workspace "$home/link" | grep -q "\"replies\":{\"results\":\[{\"id\":\"$linked\".*\"from\":14}" || { echo "a search does not say where a reply starts" >&2; exit 1; }
+echo 'is kept' | run search --workspace "$home/link" | grep -q "\"replies\":{\"results\":\[{\"id\":\"$linked\".*\"from\":14,\"possible_mirror\":false}" || { echo "a search does not say where a reply starts" >&2; exit 1; }
 expect 0 "$(read_as "$linked" 4 "It is kept." | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --replies --from 14
 
 chmod 755 "$home/.local/share/recall"

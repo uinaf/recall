@@ -139,16 +139,21 @@ class Fixture:
             db.close()
         return source["id"]
 
-    def restore(self):
+    def restore(self, binary):
         if self.index.exists():
             shutil.rmtree(self.index)
-        if self.snapshot.exists():
-            shutil.copytree(self.snapshot, self.index)
+        saved = self.snapshot if binary == self.baseline else self.home / "upgraded"
+        if saved.exists():
+            shutil.copytree(saved, self.index)
 
     def prepare(self, bins):
+        self.baseline = bins["baseline"]
         if self.visible or self.changed:
-            self.source = self.index_once(bins["candidate"], FILES)
+            self.source = self.index_once(self.baseline, FILES)
             self.index.rename(self.snapshot)
+            self.restore(self.baseline)
+            self.index_once(bins["candidate"], 0)
+            self.index.rename(self.home / "upgraded")
         if self.changed:
             self.write(self.changed, "refreshed")
         for binary in bins.values():
@@ -158,13 +163,15 @@ class Fixture:
                 self.search(binary, "away", "sentinel", FILES - 1)
 
     def search(self, binary, folder, word, expected):
-        self.restore()
+        self.restore(binary)
         out, self.metrics = invoke(binary, ["search", "--workspace", str(self.home / folder)],
                                    self.home, word + "\n")
         require(out.returncode == 0 and not out.stderr, "search exit or diagnostics")
         results = [] if expected is None else [dict(
             id=citation(self.source, expected), session=session(expected), source="codex",
             index=1, date="2026-01-01T00:00:00Z", excerpt=self.bodies[session(expected), "i0"])]
+        if results and binary != self.baseline:
+            results[0].update(source_id=self.source, possible_mirror=False)
         require(json.loads(out.stdout) == dict(v=1, results=results), "incorrect or exposed search result")
         return self.metrics
 
@@ -180,7 +187,7 @@ class Fixture:
     def run(self, binary):
         if self.visible:
             return self.search(binary, "here", "needle", 0)
-        self.restore()
+        self.restore(binary)
         self.index_once(binary, self.changed or FILES)
         return self.metrics
 

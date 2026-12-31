@@ -4,8 +4,8 @@ namespace contract
 pub const VERSION: u32 = 1
 
 /// The archive version that recall writes. It reads every version from 1 on. Version 2 adds the
-/// repository of a session.
-pub const ARCHIVE_VERSION: u32 = 2
+/// repository of a session. Version 3 adds source freshness and detachment.
+pub const ARCHIVE_VERSION: u32 = 3
 
 /// The largest ordinal or generation, because SQLite integers are signed.
 pub const MAX_COUNT: u64 = 9223372036854775807
@@ -48,12 +48,30 @@ pub enum Evidence {
 @std.Json(deny_unknown_fields)
 pub struct Counts { pub source: u64, pub session: u64, pub message: u64 }
 
+/// The last read and last complete scan at the source, and how many gaps hide content.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Freshness { pub read_ms: Option<i64>, pub complete_ms: Option<i64>, pub gaps: u64 }
+
+pub fn Freshness.valid(f: Freshness) -> bool {
+    if f.gaps > MAX_COUNT { return false }
+    let .Some(read) = f.read_ms else { return f.complete_ms.is_none() }
+    if read < 0 { return false }
+    if f.complete_ms is .Some(at) { return at >= 0 && at <= read }
+    true
+}
+
 /// One archive line. A session has both `repository` and `evidence` or neither. Local roots, cursors and row numbers never appear in an archive.
 @derive(std.Eq, std.Show, std.Json)
 @std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
 pub enum Record {
     Header { v: u32, generation: u64, sources: Vec<str> },
-    Source { id: str, provider: str },
+    Source {
+        id: str,
+        provider: str,
+        @std.Json(omit_empty) freshness: Option<Freshness>,
+        @std.Json(omit_empty) detached: Option<bool>,
+    },
     Session {
         id: str,
         source_id: str,
@@ -89,6 +107,10 @@ pub fn Record.decode(line: str) -> Option<Record> {
     if record is .Message { metadata, .. } && !metadata.starts_with("{") { return .None }
     if record is .Message { ordinal, .. } && ordinal > MAX_COUNT { return .None }
     if record is .Header { generation, .. } && generation > MAX_COUNT { return .None }
+    if record is .Source { freshness, detached, .. } {
+        if detached == .Some(false) { return .None }
+        if freshness is .Some(f) && !f.valid() { return .None }
+    }
     .Some(record)
 }
 

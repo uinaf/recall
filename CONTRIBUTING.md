@@ -17,7 +17,8 @@ dist/recall --version
 
 Run `mise run lab` from a checkout with [v0.7.4](https://github.com/uinaf/recall/releases/tag/v0.7.4) in its history.
 The [probe](probe/lab.blood) builds that commit and `HEAD` in scratch directories.
-Commit product changes first. The probe itself comes from the working tree.
+Commit product changes first. The candidate probe comes from the working tree.
+The baseline uses the last [probe](https://github.com/uinaf/recall/tree/d4883cd/probe) for its reply format and handling of forks.
 Both builds use the current checkout's compiler, package lock and checked SQLite sources.
 
 The [reference](probe/search.blood) uses SQLite for tokenization and counts distinct matches in Blood.

@@ -235,6 +235,7 @@ test "a read names the prompt's session, source and date, as a search does" {
             let found = search(mut s, demo(false), "index local")?.here.results[0].clone()
             for part in [Part.Prompt, Part.Reply, Part.Replies] {
                 let shown = read(mut s, demo(false), ASKED, part)?
+                assert shown.source_id == "local-1" && found.source_id == shown.source_id
                 assert (shown.session, shown.source, shown.date) == (found.session.clone(), found.source.clone(), found.date.clone())
             }
             change(mut s, "UPDATE messages SET time_ms = NULL WHERE id = ?", [.Text(ASKED)])?
@@ -323,9 +324,12 @@ test "matches word stems and orders by rank, then newest" {
             assert ids(search(mut s, demo(false), "index local")?) == [ASKED, LAST]
             change(mut s, "UPDATE messages SET time_ms = 1767348000000 WHERE id = ?", [.Text(LAST)])?
             assert ids(search(mut s, demo(false), "index local")?) == [LAST, ASKED]
+            for hit in search(mut s, demo(false), "index local")?.here.results { assert !hit.possible_mirror }
             change(mut s, "UPDATE messages SET session_id = (SELECT id FROM sessions WHERE native_id = 's1'), ordinal = 99 WHERE id = ?", [.Text(LAST)])?
             change(mut s, "UPDATE sessions SET workspace = '/demo' WHERE native_id = 's1'", [])?
-            assert ids(search(mut s, demo(false), "index local")?).len() == 2
+            let mirrored = search(mut s, demo(false), "index local")?
+            assert ids(mirrored) == [LAST, ASKED, "m07ec21a07eeec1c9"]
+            for hit in mirrored.here.results { assert hit.possible_mirror == (hit.id != "m07ec21a07eeec1c9") }
         }?
     }
 }
@@ -392,7 +396,7 @@ test "finds the rest of the repository in its own group, and nothing else" {
     }
 }
 
-test "a prompt that the folder has itself is not repeated, and weak matches never join strong ones" {
+test "nearby mirrors keep both citations and weak nearby prompts still yield to strong local prompts" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             let there = search(mut s, Scope { workspaces: ("/demo/other", "/demo/other") }, "index local")?
@@ -405,9 +409,13 @@ test "a prompt that the folder has itself is not repeated, and weak matches neve
             let strong = search(mut s, app("/demo"), "index over there")?
             assert strong.here.weak && !strong.elsewhere.weak && away(strong).len() == 1
             change(mut s, "UPDATE messages SET body = (SELECT body FROM messages WHERE id = ?1), time_ms = (SELECT time_ms FROM messages WHERE id = ?1) WHERE id = ?2", [.Text(ASKED), .Text(other.clone())])?
-            assert away(search(mut s, app("/demo"), "index local")?) == []
+            let copies = search(mut s, app("/demo"), "index local")?
+            assert away(copies) == ["$other /demo/other"]
+            assert copies.here.results[0].possible_mirror && copies.elsewhere.results[0].possible_mirror
+            assert !search(mut s, demo(false), "index local")?.here.results[0].possible_mirror
             change(mut s, "UPDATE messages SET time_ms = time_ms + 1 WHERE id = ?", [.Text(other)])?
             assert away(search(mut s, app("/demo"), "index local")?).len() == 1
+            assert !search(mut s, app("/demo"), "index local")?.here.results[0].possible_mirror
         }?
     }
 }
@@ -431,6 +439,38 @@ fn harbour(mut s: store.Store, callers: [(str, str)], all: bool = false) -> Vec<
     let out = ids(found)
     for r in found.elsewhere.results { out.push(r.id.clone()) }
     out
+}
+
+test "an import cannot use a reused path to cross repositories or reveal a mirror" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            talk(mut s, "codex", "import", "", "Keep the index local?")?
+            add(mut s, "codex/import", "answer", "harbour lights")?
+            change(mut s, "UPDATE sources SET detached = 1 WHERE id = 'codex'", [])?
+            change(mut s, "UPDATE sessions SET repository = 'a.b/other' WHERE source_id = 'codex'", [])?
+            let exact = search(mut s, demo(false), "index local")?
+            assert ids(exact) == ["codex/import", ASKED]
+            for hit in exact.here.results { assert hit.possible_mirror }
+            assert read(mut s, demo(false), "codex/import", .Reply)?.source_id == "codex"
+            change(mut s, "UPDATE sessions SET repository = 'a.b/app' WHERE source_id = 'local-1' AND workspace = '/demo'", [])?
+            for scope in [app("/demo"), demo(false), Scope { all: true, ..app("/demo") }] {
+                let found = search(mut s, scope, "index local")?
+                if scope.all { assert ids(found) == ["ma6a6369f2a244161", ASKED] } else { assert ids(found) == [ASKED] }
+                for hit in found.here.results { assert !hit.possible_mirror }
+                assert said(mut s, scope, "harbour lights")? == []
+                assert missed(mut s, scope, "codex/import", .Reply)? == .Some(.Unavailable)
+            }
+            let names: Vec<sqlite.Value> = [.Null, .Text("a.b/app")]
+            for name in names {
+                change(mut s, "UPDATE sessions SET repository = ? WHERE source_id = 'codex'", [name.clone()])?
+                assert said(mut s, app("/demo"), "harbour lights")? == ["codex/import"]
+                assert read(mut s, app("/demo"), "codex/import", .Reply)?.excerpt.text == "harbour lights"
+            }
+            change(mut s, "UPDATE sessions SET repository = 'a.b/other' WHERE native_id = 's3'", [])?
+            assert missed(mut s, demo(false), "codex/import", .Reply)? == .Some(.Unavailable)
+            assert said(mut s, demo(false), "harbour lights")? == []
+        }?
+    }
 }
 
 test "the caller's own conversation leaves its place to the next best" {
@@ -469,13 +509,14 @@ test "a subagent leaves out its whole conversation, and a copy of that conversat
             talk(mut s, "codex", "sibling", "a-root", "harbour one two three")?
             talk(mut s, "codex", "orphan", "gone", "harbour one two three four")?
             talk(mut s, "codex", "fork", "", "harbour")?
-            assert harbour(mut s, [])? == ["codex/a-root"]
+            assert harbour(mut s, [])? == ["codex/a-root", "codex/fork"]
+            assert !search(mut s, Scope { callers: [("codex", "fork")], ..app("/demo") }, "harbour")?.here.results[0].possible_mirror
             for name in ["a-root", "child", "grandchild", "sibling"] {
                 assert harbour(mut s, [("codex", name.clone())])? == ["codex/fork"]
                 assert harbour(mut s, [("codex", name.clone())], true)? == ["codex/fork", "codex/orphan"]
             }
             assert harbour(mut s, [("codex", "fork")])? == ["codex/a-root"]
-            assert harbour(mut s, [("codex", "orphan")], true)?.len() == 4
+            assert harbour(mut s, [("codex", "orphan")], true)?.len() == 5
         }?
     }
 }
