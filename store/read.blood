@@ -106,7 +106,10 @@ pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) n
         let freshness: Option<contract.Freshness> = .None
         if source.root.is_some() || source.archived_gaps.is_some() {
             let gaps = source.missing() catch { std.json.Bad { .. } => fail Problem.Corrupt }
-            freshness = .Some(contract.Freshness { read_ms: source.read_ms, complete_ms: source.complete_ms, gaps })
+            // A clock rollback can put the last complete scan ahead of a later partial read.
+            let complete_ms = source.complete_ms
+            if complete_ms is .Some(at) && source.read_ms is .Some(read) && at > read { complete_ms = .None }
+            freshness = .Some(contract.Freshness { read_ms: source.read_ms, complete_ms, gaps })
         }
         visit(.Source {
             id: source.id.clone(), provider: source.provider.clone(), freshness,

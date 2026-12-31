@@ -5,12 +5,13 @@ namespace store
 pub struct Import {
     priv protected_sources: Set<str>
     priv protected_sessions: Set<str>
+    priv repositories: Map<str, (str, contract.Evidence)>
     priv current: Option<str>
     priv remaining: Vec<u64>
 }
 
 pub fn Import.new() -> Import {
-    Import { protected_sources: Set.new(), protected_sessions: Set.new(), current: .None, remaining: [] }
+    Import { protected_sources: Set.new(), protected_sessions: Set.new(), repositories: Map.new(), current: .None, remaining: [] }
 }
 
 /// Accept an existing session only if one history is a prefix of the other. A matching citation
@@ -34,7 +35,7 @@ pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) nee
             }
             if freshness is .Some(f) { s.put_imported(id, f)? }
         }
-        .Session { id, source_id, native_id, workspace, parent_id, origin, repository, .. } => {
+        .Session { id, source_id, native_id, workspace, parent_id, origin, repository, evidence } => {
             let locked = incoming.protected_sources.contains(source_id)
             let rows = s.db.query("SELECT source_id, native_id, workspace, parent_id, origin, repository FROM sessions WHERE id = ?", [.Text(id.clone())])?
             if rows.is_empty() {
@@ -44,8 +45,11 @@ pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) nee
             }
             let old = rows[0].clone()
             if text(old[0])? != source_id || text(old[1])? != native_id || text(old[2])? != workspace ||
-                maybe_text(old[3])? != parent_id || old[4] != wire(origin) ||
-                (repository.is_some() && maybe_text(old[5])? != repository) { fail .Collision }
+                maybe_text(old[3])? != parent_id || old[4] != wire(origin) { fail .Collision }
+            if repository is .Some(name) && evidence is .Some(how) {
+                if old[5] != .Null && text(old[5])? != name { fail .Collision }
+                if !locked && old[5] == .Null { incoming.repositories.insert(id.clone(), (name.clone(), how)) }
+            }
             if locked { let _ = incoming.protected_sessions.insert(id.clone()) }
         }
         .Message { id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata } => {
@@ -59,16 +63,21 @@ pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) nee
             if incoming.remaining.is_empty() {
                 if incoming.protected_sessions.contains(session_id) { fail .Collision }
                 s.restore(r)?
-                return
+            } else {
+                let m = Message { native_key: native_key.clone(), ordinal, role, origin, body: body.clone(), time_ms, metadata: metadata.clone(), kind, partial }
+                if (incoming.remaining.pop() ?? 0) != ordinal { fail .Collision }
+                if !s.holds(session_id, id, m)? {
+                    // A damaged transcript marks even unchanged messages partial. Keep the better copy.
+                    m.partial = !partial
+                    if !s.holds(session_id, id, m)? { fail .Collision }
+                    if !partial && !incoming.protected_sessions.contains(session_id) {
+                        write(mut s.db, "UPDATE messages SET partial = 0 WHERE id = ?", [.Text(id.clone())])?
+                    }
+                }
             }
-            let m = Message { native_key: native_key.clone(), ordinal, role, origin, body: body.clone(), time_ms, metadata: metadata.clone(), kind, partial }
-            if (incoming.remaining.pop() ?? 0) != ordinal { fail .Collision }
-            if s.holds(session_id, id, m)? { return }
-            // A damaged transcript marks even unchanged messages partial. Keep the better copy.
-            m.partial = !partial
-            if !s.holds(session_id, id, m)? { fail .Collision }
-            if !partial && !incoming.protected_sessions.contains(session_id) {
-                write(mut s.db, "UPDATE messages SET partial = 0 WHERE id = ?", [.Text(id.clone())])?
+            // A shorter replay cannot establish repository scope for messages it never saw.
+            if incoming.remaining.is_empty() && incoming.repositories.remove(session_id) is .Some((name, how)) {
+                write(mut s.db, "UPDATE sessions SET repository = ?, evidence = ? WHERE id = ?", [.Text(name.clone()), wire(how), .Text(session_id.clone())])?
             }
         }
     }

@@ -123,6 +123,53 @@ test "freshness survives restore and export without local scan details" {
     }
 }
 
+test "a later export can supply a missing repository without changing citations" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, _dir =>
+            let named = "fixtures/common/archive-v2.jsonl"
+            let _ = merge(mut s, named)?
+            let _ = merge(mut s, SAMPLE)?
+            assert s.ask("SELECT repository, evidence FROM sessions WHERE native_id = 's2'", [])? == [[.Text("github.com/demo/app"), .Text("recorded")]]
+            assert s.ask("SELECT count(*) FROM messages", [])? == [[.Int(5)]]
+            s.update() { mut s => s.put_recorded("local-1", "s2", "example.org/other")? }?
+            let conflict = false
+            let _ = merge(mut s, named) catch { store.Problem.Collision => { conflict = true; verify(named)? }, _ => ? }
+            assert conflict
+        }?
+    }
+}
+
+test "a partial scan after clock rollback still exports its gaps" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, dir =>
+            s.update() { mut s =>
+                s.put_source("local-1", "codex", .Some("/demo"))?
+                s.put_scan("local-1", .Some(40), "before", "[]")?
+                s.put_scan("local-1", .Some(10), "after", "[{\"session\":\"x\",\"reason\":\"unreadable\"}]")?
+            }?
+            let out = export(mut s, dir)?
+            assert out.gaps == 1
+            assert std.sys.Fs.read_text(out.path)?.contains("\"freshness\":{\"read_ms\":10,\"complete_ms\":null,\"gaps\":1}")
+        }?
+    }
+}
+
+test "a shorter replay cannot widen repository scope for later messages" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_index() { mut s, _dir =>
+            s.update() { mut s =>
+                let session = store.Session { source_id: "local-1", native_id: "s2", workspace: "/demo", parent_native_id: .None, origin: .Root }
+                s.append_session(session, [store.Message {
+                    native_key: "more", ordinal: 7, role: .Assistant, origin: .Original, body: "Later",
+                    time_ms: .None, metadata: "{}", kind: .Native, partial: false,
+                }])?
+            }?
+            let _ = merge(mut s, "fixtures/common/archive-v2.jsonl")?
+            assert s.ask("SELECT repository FROM sessions WHERE native_id = 's2'", [])? == [[.Null]]
+        }?
+    }
+}
+
 test "detached workspaces neither supply nor receive repository guesses" {
     provide { sqlite.Native, std.sys.Host } {
         with_index() { mut s, _dir =>
