@@ -47,7 +47,8 @@ In `recall export`, `gaps` is the number of conversations that Recall could not 
 
 Imports keep the original citations. Different sources can use the same native session ID.
 Within one source and session the shorter history must match the start of the longer one.
-Replaying an older export keeps later messages. A conflict cancels the entire import;
+Replaying an older export keeps later messages. A conflict cancels the entire import.
+Standard error then names the first session or message that disagrees, by its `id` in the archive;
 keep both files and inspect them in separate temporary indexes. Imported sources stay
 detached from live agent folders, even after another export and restore.
 

@@ -14,9 +14,30 @@ pub fn Import.new() -> Import {
     Import { protected_sources: Set.new(), protected_sessions: Set.new(), repositories: Map.new(), current: .None, remaining: [] }
 }
 
+/// The archive record that disagrees with the index, by the IDs in the archive. It never holds any text.
+@derive(std.Eq, std.Show)
+pub enum Conflict {
+    Source(str),
+    Session(str),
+    Message { id: str, session_id: str },
+}
+
+/// Adds one record, or says which one is in conflict. The caller then rolls the whole import back.
+pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem, Conflict } requires s.updating {
+    incoming.add(mut s, r) catch {
+        Problem.Collision => match r {
+            .Source { id, .. } => fail Conflict.Source(id.clone()),
+            .Session { id, .. } => fail Conflict.Session(id.clone()),
+            .Message { id, session_id, .. } => fail Conflict.Message { id: id.clone(), session_id: session_id.clone() },
+            .Header { .. } | .Trailer { .. } => fail Problem.Collision,
+        },
+        _ => ?,
+    }
+}
+
 /// Accept an existing session only if one history is a prefix of the other. A matching citation
 /// alone says nothing about its text, scope or position. Never splice a fork onto an existing turn.
-pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+priv fn Import.add(mut incoming: Import, mut s: Store, r: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     match r {
         .Header { .. } | .Trailer { .. } => {}
         .Source { id, provider, freshness, .. } => {
