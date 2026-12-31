@@ -99,7 +99,9 @@ A second `recall index` waits up to 10 minutes for the first one. Lookups never 
 
 ### The current conversation
 
-`recall search` leaves out the conversation that it runs in, with its subagents. The agent names that conversation in a variable:
+`recall search` and `recall read` also find earlier human prompts in the conversation they run in, even when that conversation ran in another folder or repository. The latest user prompt of the conversation and its parents is left out so the question does not match itself. Earlier turns before a compaction remain available as long as the index holds them. Compaction summaries are not user prompts; synthetic prompts such as delegated subagents and replayed context still need `--all`. Assistant replies stay in `replies` and are credited to the agent, never to the user.
+
+The agent names that conversation in a variable:
 
 | Agent | Variable |
 | --- | --- |
@@ -108,13 +110,11 @@ A second `recall index` waits up to 10 minutes for the first one. Lookups never 
 | Codex | `CODEX_THREAD_ID` |
 | Antigravity | `ANTIGRAVITY_CONVERSATION_ID` |
 
-To search the current conversation too, unset the variable:
+Each variable counts only for sessions of its provider. If one agent runs inside another, both conversations count. A fork is another conversation, so its prompts stay under the usual workspace rules. An ID that is not in the index, such as that of a new subagent, changes nothing. Unset the variable to search only by workspace scope:
 
 ```sh
 echo 'index local' | env -u CLAUDE_CODE_SESSION_ID recall search --workspace ~/acme
 ```
-
-If one agent runs inside another, Recall leaves out both conversations. A fork is another conversation, so its copies of your prompts stay. An ID that is not in the index, such as that of a new subagent, changes nothing. `recall read` ignores these variables.
 
 ## Errors
 

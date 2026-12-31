@@ -131,6 +131,16 @@ for word in --help -h help; do
   echo "$word" | expect 0 '{"v":1,"results":[]}' search --workspace /demo
 done
 
+thread_one=00000000-0000-4000-8000-000000000001
+echo 'index local' | env -i HOME="$home" CODEX_THREAD_ID="$thread_one" "$bin" search --workspace /demo | grep -q "\"id\":\"$asked\"" || { echo "a caller does not find its earlier prompt" >&2; exit 1; }
+echo 'ship release' | env -i HOME="$home" CODEX_THREAD_ID="$thread_one" "$bin" search --workspace /demo | grep -q '"results":\[\]' || { echo "a search echoes the latest prompt" >&2; exit 1; }
+echo 'index local' | env -i HOME="$home" CODEX_THREAD_ID="$thread_one" "$bin" search --workspace /elsewhere | grep -q "\"id\":\"$asked\"" || { echo "a caller does not find its earlier prompt in another workspace" >&2; exit 1; }
+[ "$(env -i HOME="$home" CODEX_THREAD_ID="$thread_one" "$bin" read "$asked" --workspace /elsewhere)" = "$(read_as "$asked" 1 "Keep the index local?")" ] || { echo "a caller cannot read its earlier prompt in another workspace" >&2; exit 1; }
+if echo 'index local' | env -i HOME="$home" "$bin" search --workspace /elsewhere | grep -q "\"id\":\"$asked\""; then
+  echo "another workspace leaks a conversation" >&2
+  exit 1
+fi
+
 [ -n "$(find_id linked "$home//link/.")" ] || { echo "another spelling of a folder finds nothing" >&2; exit 1; }
 linked=$(find_id linked "$home/link")
 expect 0 "$(read_as "$linked" 4 "It is kept." | sed 's/}$/,"replies":2}/')" read "$linked" --workspace "$home/link" --reply

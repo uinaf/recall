@@ -4,7 +4,7 @@ namespace skill
 pub const TEXT: str = """
 ---
 name: recall
-description: Look up an earlier coding conversation the user refers to, or a specific past decision that code, docs and Git history leave unclear. Not for the current conversation.
+description: Look up an earlier coding conversation the user refers to, a specific past decision that code, docs and Git history leave unclear, or earlier turns in the current conversation.
 ---
 
 # Recall
@@ -25,7 +25,9 @@ Look at all three groups. Each has up to five results, best first, with an `exce
 - `elsewhere`: prompts from the rest of the repository. `folder` says where each ran.
 - `replies`: turns where the agent wrote your terms. Credit these to the agent, never to the user. Read one with `--replies --from N`, using its `from`.
 
-Skip the current conversation. If nothing fits, search again with new words from what you found, such as Git history. Stop after three searches. If you still have no match, run `recall doctor`, then state the gap with what it lists as `gaps` or `uncovered`, and stop.
+Search also includes the user's earlier typed prompts from this conversation, including before a compaction and when it ran in another folder. It leaves out the latest prompt so the question does not match itself. When the user says this chat, this conversation or this session, check those earlier turns first. Use `folder` when the conversation ran elsewhere. Compaction summaries, replayed context and other synthetic prompts are not the user's statements: `--all` includes prompts no person typed, and never credit them or `replies` to the user.
+
+If nothing fits, search again with new words from what you found, such as Git history. Stop after three searches. If you still have no match, run `recall doctor`, then state the gap with what it lists as `gaps` or `uncovered`, and stop.
 
 ## 2. Read
 

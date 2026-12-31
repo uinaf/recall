@@ -9,7 +9,8 @@ pub struct Scope {
     pub repository: repository.Names = repository.Names {}
     /// Also show prompts that no person typed: delegated, automated or of unknown origin.
     pub all: bool = false
-    /// The provider and native ID of each session that asks. A search leaves out their conversations.
+    /// The provider and native ID of each session that asks. A search includes their earlier user
+    /// turns, even from another workspace, and leaves out their latest prompt.
     pub callers: Vec<(str, str)> = []
 }
 
@@ -101,14 +102,15 @@ pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Found needs { 
         let out = Found { here: Matches { results: [] }, elsewhere: Matches { results: [] } }
         if kept.is_empty() { return out }
         let params = bindings(mut s, scope)?
-        leave_out(mut s, scope.callers)?
-        let _ = s.ask("CREATE TEMP TABLE visible AS SELECT m.key, m.time_ms $VISIBLE AND ($HERE OR $ELSEWHERE) AND s.id NOT IN (SELECT id FROM temp.own) ORDER BY m.key", params)?
+        mark_callers(mut s, scope.callers)?
+        let _ = s.ask("CREATE TEMP TABLE visible AS SELECT m.key, m.time_ms $VISIBLE AND m.key NOT IN (SELECT key FROM temp.echo) AND (s.id IN (SELECT id FROM temp.own) OR ($HERE OR $ELSEWHERE)) ORDER BY m.key", params)?
         let _ = s.ask("CREATE INDEX temp.visible_time ON visible(time_ms) WHERE time_ms IS NOT NULL", [])?
         gather(mut s, "prompts", HERE, params[..3])?
         out.here = matches(mut s, kept, true) { mut s, expression => ranked(mut s, "prompts", expression)? }?
         let or_weak = out.here.weak || out.here.results.is_empty()
-        if params[3] != .Null || params[4] != .Null {
-            gather(mut s, "others", ELSEWHERE, params[..5])?
+        let own_outside = !s.ask("SELECT 1 FROM temp.own JOIN sessions s ON s.id = temp.own.id WHERE NOT $HERE LIMIT 1", params[..3])?.is_empty()
+        if params[3] != .Null || params[4] != .Null || own_outside {
+            gather(mut s, "others", "($ELSEWHERE OR (s.id IN (SELECT id FROM temp.own) AND NOT $HERE))", params[..5])?
             out.elsewhere = matches(mut s, kept, or_weak) { mut s, expression => ranked(mut s, "others", expression)? }?
             for r in mut out.elsewhere.results {
                 let place = s.ask("SELECT s.workspace FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id = ?", [.Text(r.id.clone())])?
@@ -130,21 +132,30 @@ priv fn matches(mut s: store.Store, terms: [str], or_weak: bool, find: |mut stor
     Matches { weak: !results.is_empty(), results }
 }
 
-/// Lists the sessions that no search shows: those of `callers`, all above them and all below those. A
-/// fork has no parent, so it stays. UNION drops repeats, which ends the walk when parents form a circle.
-priv fn leave_out(mut s: store.Store, callers: [(str, str)]) needs { sqlite.Native } fails { sqlite.Error } {
-    let _ = s.ask("CREATE TEMP TABLE own(id TEXT PRIMARY KEY)", [])?
+/// Finds the conversation of each caller: its sessions and their parents, which hold the user's own
+/// turns. Descendants are subagents or forks, and stay ordinary. `echo` holds the latest user prompt
+/// of each such session, so a search does not match the question that asked it. UNION drops repeats,
+/// which ends the walk when parents form a circle.
+priv fn mark_callers(mut s: store.Store, callers: [(str, str)]) needs { sqlite.Native } fails { sqlite.Error } {
+    let _ = s.ask("CREATE TEMP TABLE IF NOT EXISTS own(id TEXT PRIMARY KEY)", [])?
+    let _ = s.ask("DELETE FROM temp.own", [])?
+    let _ = s.ask("CREATE TEMP TABLE IF NOT EXISTS echo(key INTEGER PRIMARY KEY)", [])?
+    let _ = s.ask("DELETE FROM temp.echo", [])?
     for (provider, native_id) in callers {
         let _ = s.ask("""
 INSERT OR IGNORE INTO temp.own WITH RECURSIVE
   above(id) AS (
     SELECT s.id FROM sessions s JOIN sources x ON x.id = s.source_id WHERE x.provider = ? AND s.native_id = ?
     UNION SELECT s.parent_id FROM above a JOIN sessions s ON s.id = a.id WHERE s.parent_id IS NOT NULL
-  ),
-  family(id) AS (SELECT id FROM above UNION SELECT s.id FROM family f JOIN sessions s ON s.parent_id = f.id)
-SELECT id FROM family
+  )
+SELECT id FROM above
 """, [.Text(provider.clone()), .Text(native_id.clone())])?
     }
+    let _ = s.ask("""
+INSERT OR IGNORE INTO temp.echo
+SELECT m.key FROM messages m WHERE m.session_id IN (SELECT id FROM temp.own) AND m.role = 'user'
+  AND m.ordinal = (SELECT max(ordinal) FROM messages WHERE session_id = m.session_id AND role = 'user')
+""", [])?
 }
 
 /// The text table is temporary, so ending the lookup drops it.
@@ -274,8 +285,9 @@ priv const ANSWERED: str = "FROM (SELECT ?1 AS session_id, ?2 AS ordinal) p $ANS
 
 priv fn turn(mut s: store.Store, scope: Scope, id: str, part: Part, from: u64) -> Passage needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
     let params = bindings(mut s, scope)?
+    mark_callers(mut s, scope.callers)?
     params.push(.Text(id.clone()))
-    let found = s.ask("SELECT m.body, m.partial, m.session_id, m.ordinal, s.native_id, x.provider, m.time_ms, s.source_id $VISIBLE AND ($HERE OR $ELSEWHERE) AND m.id = ?7", params)?
+    let found = s.ask("SELECT m.body, m.partial, m.session_id, m.ordinal, s.native_id, x.provider, m.time_ms, s.source_id $VISIBLE AND (s.id IN (SELECT id FROM temp.own) OR ($HERE OR $ELSEWHERE)) AND m.id = ?7", params)?
     if found.is_empty() { fail .Unavailable }
     let place = [found[0][2].clone(), found[0][3].clone()]
     let said = match part {

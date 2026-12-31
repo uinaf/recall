@@ -215,13 +215,17 @@ test "what the agent wrote never changes the prompts that a search finds" (seed:
     }
 }
 
-test "a caller does not find what was answered in its own conversation" {
+test "a caller finds its earlier turn's reply, never the latest prompt's reply" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
             answer(mut s, ["The harbour lights need SQLite."])?
+            add(mut s, LAST, "current", "The harbour current reply.")?
+            let asked = Scope { callers: [("codex", "s2")], ..demo(false) }
             assert said(mut s, demo(false), "harbour lights")? == [ASKED]
-            assert said(mut s, Scope { callers: [("codex", "s2")], ..demo(false) }, "harbour lights")? == []
+            assert said(mut s, asked, "harbour lights")? == [ASKED]
             assert said(mut s, Scope { callers: [("opencode", "s2")], ..demo(false) }, "harbour lights")? == [ASKED]
+            assert said(mut s, demo(false), "current reply")? == [LAST]
+            assert said(mut s, asked, "current reply")? == []
         }?
     }
 }
