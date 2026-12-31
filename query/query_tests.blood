@@ -510,6 +510,22 @@ test "a caller finds its earlier prompts, not its latest question, summaries or 
     }
 }
 
+test "a queued follow-up excludes itself, not the completed prompt it continues" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            talk(mut s, "codex", "mine", "", "We decided the harbour cache stays local.")?
+            append(mut s, "codex", "mine", "followup", 1, "user", "original", "Continue with the harbour cache?")?
+            change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = 'codex/mine/followup'", [])?
+            append(mut s, "codex", "mine", "work", 2, "assistant", "original", "I will check the harbour cache.")?
+            let scope = Scope { callers: [("codex", "mine")], ..app("/demo") }
+            let found = search(mut s, scope, "harbour cache")?
+            let here = ids(found)
+            assert here == ["codex/mine"]
+            assert found.replies.results.len() == 1 && found.replies.results[0].id == "codex/mine"
+        }?
+    }
+}
+
 test "a caller finds its earlier prompt in another workspace while strangers stay out" {
     provide { sqlite.Native, std.sys.Host } {
         with_history() { mut s =>
