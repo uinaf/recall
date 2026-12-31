@@ -66,7 +66,7 @@ priv fn check_binary(bin: str, mode: str, expected: str = "") needs { sqlite.Nat
     std.sys.Stdio.write_out("ok mode=$mode calls=${c.calls} detected='$failure'\n")?
 }
 
-priv fn both(bin: str) needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
+fn both(bin: str) needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError, sqlite.Error } {
     check_binary(bin, "search")?
     check_binary(bin, "privacy")?
 }

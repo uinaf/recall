@@ -117,7 +117,15 @@ priv fn run(dir: std.r#test.TempDir) needs { sqlite.Native, std.sys.Fs, std.sys.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { sqlite.Error, Failed, std.sys.IoError, std.os.Errno } {
     let args = std.os.args()
     provide { sqlite.Native } {
-        if !args.is_empty() && args[0] == "lab" { return lab(args[1..])? }
+        if !args.is_empty() && args[0] == "lab" {
+            try {
+                if args.len() == 2 { both(args[1])?; return 0 }
+                return lab(args[1..])?
+            } catch {
+                Failed { what } => { std.sys.Stdio.eprintln(what); return 1 }
+                _ => ?,
+            }
+        }
         if args.len() == 2 && args[0] == "write-and-die" {
             write_and_die(args[1])?
             return 1

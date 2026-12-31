@@ -66,6 +66,7 @@ priv fn reference(mut db: sqlite.Db, rows: [Talk], home: str, source: str, words
     for section in 0..3 {
         let hits: Vec<contract.Reference> = []
         let partial: Vec<contract.Reference> = []
+        let lengths: Map<str, u64> = Map.new()
         for t in rows {
             if family(rows, t.n) == excluded { continue }
             if section < 2 && (section == 1) != t.away { continue }
@@ -82,13 +83,23 @@ priv fn reference(mut db: sqlite.Db, rows: [Talk], home: str, source: str, words
                 if count == 0 { continue }
                 let hit = t.citation(home, source, text, if from > 0 { .Some(from) } else { .None })
                 hit.possible_mirror = mirrored(rows, t)
-                if count >= 2 || wanted.len() == 1 { hits.push(hit) } else { partial.push(hit) }
+                if count >= 2 || wanted.len() == 1 { hits.push(hit) } else {
+                    lengths.insert(hit.id.clone(), matched.len())
+                    partial.push(hit)
+                }
             }
         }
         let weak = hits.is_empty() && (!strong || section == 2) && !partial.is_empty()
         if !hits.is_empty() { strong = true }
         if weak { hits = partial }
         hits.sort_by() { a, b =>
+            // Weak reply hits in this corpus match one equally rare term once. BM25
+            // prefers the shorter document before breaking ties by date and citation.
+            if section == 2 && weak {
+                let x = lengths.get_cloned(a.id) ?? 0
+                let y = lengths.get_cloned(b.id) ?? 0
+                if x != y { return x.cmp(y) }
+            }
             if a.date == b.date && a.possible_mirror && b.possible_mirror && a.folder.is_some() != b.folder.is_some() {
                 return if a.folder.is_some() { .Greater } else { .Less }
             }
