@@ -2,6 +2,8 @@
 
 # recall
 
+[![BloodPkg](https://bloodpkg.org/badge/uinaf/recall.svg)](https://bloodpkg.org/pkg/uinaf/recall/)
+
 Find what you told your coding agent, and what it answered.
 
 ```console
