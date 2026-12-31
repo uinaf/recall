@@ -105,9 +105,34 @@ test "refuses damaged archives" {
 test "refuses unsupported versions before reading further" {
     provide { std.sys.Host } {
         let ok = archive()?
-        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":3")) == refused(1, .UnsupportedVersion)
-        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":3,\"new\":true")) == refused(1, .UnsupportedVersion)
+        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":4")) == refused(1, .UnsupportedVersion)
+        assert read_resealed(edited(ok, 1, "\"v\":1", "\"v\":4,\"new\":true")) == refused(1, .UnsupportedVersion)
         assert read_resealed(edited(ok, 1, "\"v\":1,", "")) == refused(1, .Malformed)
+    }
+}
+
+test "only version 3 carries optional source freshness and detachment" {
+    provide { std.sys.Host } {
+        let first = archive()?
+        let third = edited(first, 1, "\"v\":1", "\"v\":3")
+        assert read_resealed(third) == .None
+        let summary = "\"freshness\":{\"read_ms\":20,\"complete_ms\":10,\"gaps\":1}"
+        for field in [summary.clone(), "\"detached\":true", "$summary,\"detached\":true"] {
+            let lines = edited(first, 2, "}", ",$field}")
+            assert read_resealed(lines) == refused(2, .Malformed)
+            assert read_resealed(edited(lines, 1, "\"v\":1", "\"v\":2")) == refused(2, .Malformed)
+            assert read_resealed(edited(lines, 1, "\"v\":1", "\"v\":3")) == .None
+        }
+        let ok = edited(third, 2, "}", ",$summary}")
+        assert read_resealed(edited(ok, 2, "10", "null")) == .None
+        assert read_resealed(edited(edited(ok, 2, "10", "null"), 2, "20", "null")) == .None
+        for bad in ["null", "-1", "9"] { assert read_resealed(edited(ok, 2, "20", bad)) == refused(2, .Malformed) }
+        assert read_resealed(edited(ok, 2, "10", "-1")) == refused(2, .Malformed)
+        assert read_resealed(edited(ok, 2, "\"gaps\":1", "\"gaps\":9223372036854775808")) == refused(2, .Malformed)
+        assert read_resealed(edited(ok, 2, "\"gaps\":1", "\"gaps\":1,\"root\":\"/demo\"")) == refused(2, .Malformed)
+        for bad in ["\"detached\":false", "\"detached\":null", "\"freshness\":null"] {
+            assert read_resealed(edited(third, 2, "}", ",$bad}")) == refused(2, .Malformed)
+        }
     }
 }
 
@@ -196,12 +221,12 @@ test "encodes the shared replies" {
     provide { std.sys.Host } {
         let id = "ma5612005b1fe4107"
         let reference = Reference {
-            id: id.clone(), session: "s2", source: "codex", index: 4, date: .Some("2026-01-02T10:00:00Z"), excerpt: "Keep the index local?",
+            id: id.clone(), session: "s2", source: "codex", source_id: "local-1", index: 4, date: .Some("2026-01-02T10:00:00Z"), excerpt: "Keep the index local?",
         }
         assert std.json.encode(SearchReply { results: [reference.clone()] }) == fixture("search.json")?.trim()
         assert std.json.encode(SearchReply { results: [reference], weak: .Some(true) }) == fixture("search-weak.json")?.trim()
         let said = Reference {
-            id: id.clone(), session: "s2", source: "codex", index: 4, date: .Some("2026-01-02T10:00:00Z"), excerpt: "Use SQLite, because…", from: .Some(5200),
+            id: id.clone(), session: "s2", source: "codex", source_id: "local-1", index: 4, date: .Some("2026-01-02T10:00:00Z"), excerpt: "Use SQLite, because…", from: .Some(5200),
         }
         assert std.json.encode(SearchReply { results: [], replies: .Some(Group { results: [said] }) }) == fixture("search-replies.json")?.trim()
         assert std.json.encode(SearchReply { results: [] }) == fixture("search-empty.json")?.trim()

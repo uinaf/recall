@@ -6,6 +6,9 @@ pub struct Source {
     pub id: str
     pub provider: str
     pub root: Option<str>
+    /// Explicit imports never bind to local files, even when a native session ID matches.
+    pub detached: bool
+    pub archived_gaps: Option<u64>
     /// When the source was last read, even with gaps.
     pub read_ms: Option<i64>
     /// When every session was last up to date.
@@ -16,14 +19,17 @@ pub struct Source {
     pub gaps: str
 }
 
-/// Whether the index lacks nothing that the last scan saw. A restored source is always complete.
+/// Whether the index lacks nothing that the last scan saw.
 pub fn Source.complete(s: Source) -> bool {
+    if s.root is .None && (s.detached || s.archived_gaps.is_some()) {
+        return s.archived_gaps == .Some(0) && s.complete_ms.is_some()
+    }
     settled(s.gaps) && (s.root is .None || s.complete_ms is .Some(_))
 }
 
 /// The number of `gaps` that hide something. In a shrunk session the index holds more than the source,
 /// and one without a folder is in the index although no lookup finds it.
-pub fn Source.missing(s: Source) -> u64 fails { std.json.Bad } { hiding(s.gaps)? }
+pub fn Source.missing(s: Source) -> u64 fails { std.json.Bad } { s.archived_gaps ?? hiding(s.gaps)? }
 
 priv fn hiding(gaps: str) -> u64 fails { std.json.Bad } {
     let n: u64 = 0
@@ -37,12 +43,15 @@ priv fn settled(gaps: str) -> bool { (hiding(gaps) ?? 1) == 0 }
 pub fn Store.sources(mut s: Store) -> Vec<Source> needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let out: Vec<Source> = []
     for row in s.db.query("""
-SELECT id, provider, root, read_ms, complete_ms, coalesce(fingerprint, ''), coalesce(gaps, '[]')
-FROM sources LEFT JOIN scans ON source_id = id ORDER BY id
+SELECT id, provider, root, CASE WHEN root IS NULL THEN a.read_ms ELSE l.read_ms END,
+  CASE WHEN root IS NULL THEN a.complete_ms ELSE l.complete_ms END, coalesce(l.fingerprint, ''), coalesce(l.gaps, '[]'),
+  detached, CASE WHEN root IS NULL THEN a.gaps END
+FROM sources LEFT JOIN scans l ON l.source_id = id LEFT JOIN imported a ON a.source_id = id ORDER BY id
 """, [])? {
         out.push(Source {
             id: text(row[0])?, provider: text(row[1])?, root: maybe_text(row[2])?, read_ms: maybe_int(row[3])?,
             complete_ms: maybe_int(row[4])?, fingerprint: text(row[5])?, gaps: text(row[6])?,
+            detached: int(row[7])? != 0, archived_gaps: if row[8] == .Null { .None } else { .Some(natural(row[8])?) },
         })
     }
     out

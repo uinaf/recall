@@ -57,7 +57,7 @@ fn Talk.citation(t: Talk, home: str, source: str, excerpt: str, offset: Option<u
     let session = thread(t.n)
     let seconds = if t.second < 10 { "0${t.second}" } else { "${t.second}" }
     contract.Reference {
-        id: contract.derive_id("m", [source.clone(), session.clone(), "i0"]), session, source: "codex",
+        id: contract.derive_id("m", [source.clone(), session.clone(), "i0"]), session, source: "codex", source_id: source.clone(),
         date: .Some("2026-01-01T00:00:${seconds}Z"), index: 1, excerpt: excerpt.clone(), from: offset,
         folder: if t.away { .Some(folder(home, true)) } else { .None },
     }

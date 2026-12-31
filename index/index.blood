@@ -159,7 +159,7 @@ priv fn bind(mut s: store.Store, provider: adapters.Provider, root: str) -> str 
     for known in s.sources()? {
         if known.provider != provider.name() { continue }
         let .Some(old) = known.root else {
-            orphans.push(known.id.clone())
+            if !known.detached { orphans.push(known.id.clone()) }
             continue
         }
         if old == root {
@@ -195,6 +195,10 @@ pub fn freshness(mut s: store.Store, places: [Wanted]) -> Freshness needs { sqli
     for source in sources {
         let .Some(root) = source.root else {
             usable = true
+            if !source.complete() {
+                stale = true
+                if source.complete_ms is .Some(ms) { if ms < oldest { oldest = ms } } else { timed = false }
+            }
             continue
         }
         let .Some(read) = source.read_ms else {

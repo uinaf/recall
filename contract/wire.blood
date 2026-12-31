@@ -20,6 +20,7 @@ pub struct Reference {
     pub id: str
     pub session: str
     pub source: str
+    pub source_id: str
     pub index: u64
     pub date: Option<str>
     pub excerpt: str
@@ -28,6 +29,8 @@ pub struct Reference {
     /// For a match in what the agent said: how many characters of all replies of the turn come before
     /// the message that matches. Absent when none do. The rest of the citation is about the prompt.
     @std.Json(omit_empty) pub from: Option<u64> = .None
+    /// Another visible session has the same prompt at the same millisecond.
+    pub possible_mirror: bool = false
 }
 
 /// Matches beside the prompts of the folder. `weak` has the same meaning as in [[SearchReply]].
@@ -62,6 +65,7 @@ pub struct ReadReply {
     pub id: str
     pub session: str
     pub source: str
+    @std.Json(omit_empty) pub source_id: Option<str> = .None
     pub date: Option<str>
     pub excerpt: str
     /// How many messages the agent wrote in this turn. Present when that is more than one.
@@ -158,6 +162,9 @@ pub struct SourceStatus {
     @std.Json(omit_empty) pub read: Option<str>
     pub gap_count: u64
     pub gaps: Vec<SourceGap>
+    @std.Json(omit_empty) pub read_ms: Option<i64> = .None
+    @std.Json(omit_empty) pub complete_ms: Option<i64> = .None
+    pub detached: bool = false
 }
 
 /// An agent on this machine whose history recall cannot read yet.

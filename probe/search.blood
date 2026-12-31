@@ -51,10 +51,9 @@ priv fn family(rows: [Talk], n: u64) -> u64 {
     root
 }
 
-priv fn copied(rows: [Talk], t: Talk, reply: str = "") -> bool {
-    if !t.away { return false }
+priv fn mirrored(rows: [Talk], t: Talk) -> bool {
     for local in rows {
-        if !local.away && t.second == local.second && t.prompt == local.prompt && (reply.is_empty() || local.replies.contains(reply)) { return true }
+        if local.n != t.n && t.second == local.second && t.prompt == local.prompt { return true }
     }
     false
 }
@@ -68,7 +67,7 @@ priv fn reference(mut db: sqlite.Db, rows: [Talk], home: str, source: str, words
         let hits: Vec<contract.Reference> = []
         let partial: Vec<contract.Reference> = []
         for t in rows {
-            if family(rows, t.n) == excluded || (section < 2 && copied(rows, t)) { continue }
+            if family(rows, t.n) == excluded { continue }
             if section < 2 && (section == 1) != t.away { continue }
             let texts: Vec<str> = [t.prompt.clone()]
             if section == 2 { texts = t.replies.clone() }
@@ -77,19 +76,22 @@ priv fn reference(mut db: sqlite.Db, rows: [Talk], home: str, source: str, words
                 let from = offset
                 for _ in text.chars() { offset += 1 }
                 offset += 2
-                if section == 2 && copied(rows, t, text) { continue }
                 let matched = stems(mut db, text)?
                 let count: u64 = 0
                 for term in wanted { if matched.contains(term) { count += 1 } }
                 if count == 0 { continue }
                 let hit = t.citation(home, source, text, if from > 0 { .Some(from) } else { .None })
+                hit.possible_mirror = mirrored(rows, t)
                 if count >= 2 || wanted.len() == 1 { hits.push(hit) } else { partial.push(hit) }
             }
         }
-        let weak = hits.is_empty() && !strong && !partial.is_empty()
+        let weak = hits.is_empty() && (!strong || section == 2) && !partial.is_empty()
         if !hits.is_empty() { strong = true }
         if weak { hits = partial }
         hits.sort_by() { a, b =>
+            if a.date == b.date && a.possible_mirror && b.possible_mirror && a.folder.is_some() != b.folder.is_some() {
+                return if a.folder.is_some() { .Greater } else { .Less }
+            }
             if a.date == b.date { a.id.cmp(b.id) } else { (b.date ?? "").cmp(a.date ?? "") }
         }
         groups.push(contract.Group { results: hits.slice(0, std.num.min(5, hits.len())), weak: if weak { .Some(true) } else { .None } })
@@ -154,5 +156,5 @@ fn search_check(mut c: Client) needs { sqlite.Native, std.sys.Process, std.sys.F
     let hit = rows[11].citation(c.home, rebuilt, "offset north")
     let text = c.call(["read", hit.id.clone(), "--workspace", folder(c.home, false), "--replies", "--from", "4"])?
     let got = std.json.decode<contract.ReadReply>(text) catch { _ => fail Failed { what: "read JSON" } }
-    expect(got == contract.ReadReply { id: hit.id, session: hit.session, source: hit.source, date: hit.date, excerpt: "offset north\n\nlater", replies: .Some(3) }, "read --from after Unicode")?
+    expect(got == contract.ReadReply { id: hit.id, session: hit.session, source: hit.source, source_id: .Some(rebuilt.clone()), date: hit.date, excerpt: "offset north\n\nlater", replies: .Some(3) }, "read --from after Unicode")?
 }

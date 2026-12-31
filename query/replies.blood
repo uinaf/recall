@@ -1,14 +1,15 @@
 namespace query
 
 /// Fills the table with what the agent said in the turns that a visible prompt of the folder or its
-/// repository started. A forked session repeats a turn, and the copies have the same `turn`. The first
-/// one, from the folder itself if it has one, is no `copy`.
+/// repository started. Keep the existing tie preference for the first copy, favouring the folder
+/// itself, but every prompt remains a separate turn even if its text and time match.
 priv fn gather_replies(mut s: store.Store, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error } {
-    let _ = s.ask("CREATE VIRTUAL TABLE temp.replies USING fts5(body, key UNINDEXED, prompt UNINDEXED, turn UNINDEXED, copy UNINDEXED, $TOKENIZER)", [])?
+    let _ = s.ask("CREATE VIRTUAL TABLE temp.replies USING fts5(body, key UNINDEXED, prompt UNINDEXED, copy UNINDEXED, $TOKENIZER)", [])?
     let _ = s.ask("""
-INSERT INTO temp.replies(body, key, prompt, turn, copy) SELECT r.body, r.key, p.key, p.turn, p.turn != p.place
-FROM (SELECT *, min(place) OVER (PARTITION BY $SAME) AS turn FROM (
-  SELECT m.key, m.session_id, m.ordinal, m.id, m.body, m.time_ms, x.provider, (NOT $HERE) || m.id AS place, $NTH
+INSERT INTO temp.replies(body, key, prompt, copy) SELECT r.body, r.key, p.key, p.preferred != p.place
+FROM (SELECT *, min(place) OVER (PARTITION BY provider, body, coalesce(time_ms, id), nth) AS preferred FROM (
+  SELECT m.key, m.session_id, m.ordinal, m.id, m.body, m.time_ms, x.provider, (NOT $HERE) || m.id AS place,
+    row_number() OVER (PARTITION BY m.session_id, m.body, m.time_ms ORDER BY m.ordinal) AS nth
   $FOUND $STARTS
 )) p $ANSWERS
 """, params)?
@@ -18,12 +19,12 @@ FROM (SELECT *, min(place) OVER (PARTITION BY $SAME) AS turn FROM (
 priv fn replied(mut s: store.Store, scope: Scope, expression: str) -> Vec<contract.Reference> needs { sqlite.Native } fails { sqlite.Error, store.Problem } {
     let turns: Vec<sqlite.Value> = []
     best(mut s, """
-SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, s.workspace, m.session_id, b.key, b.turn
-FROM (SELECT key, prompt, turn, copy, rowid AS nth, rank AS score FROM temp.replies WHERE replies MATCH ?) b
+SELECT m.id, s.native_id, x.provider, m.ordinal, m.time_ms, s.workspace, m.session_id, b.key, s.source_id
+FROM (SELECT key, prompt, copy, rowid AS nth, rank AS score FROM temp.replies WHERE replies MATCH ?) b
 JOIN messages m ON m.key = b.prompt JOIN sessions s ON s.id = m.session_id JOIN sources x ON x.id = s.source_id
 ORDER BY b.score, m.time_ms DESC, b.copy, m.id, b.nth
 """, expression) { mut s, row =>
-        if turns.contains(row[8]) { return .None }
+        if turns.contains(row[0]) { return .None }
         let bodies: Vec<str> = []
         let hit: u64 = 0
         for r in s.ask("SELECT r.body, r.key $ANSWERED ORDER BY r.ordinal", [row[6].clone(), row[3].clone()])? {
@@ -32,12 +33,12 @@ ORDER BY b.score, m.time_ms DESC, b.copy, m.id, b.nth
         }
         let (shown, places) = masked_parts(bodies, secrets(mut s, row[6])?)
         let .Some(excerpt) = passage(mut s, shown[places[hit].from..places[hit].to].clone(), expression)? else { return .None }
-        turns.push(row[8].clone())
+        turns.push(row[0].clone())
         let from: u64 = 0
         for _ in shown[..places[hit].from].chars() { from += 1 }
         let folder = text(row[5])?
         .Some(contract.Reference {
-            id: text(row[0])?, session: text(row[1])?, source: text(row[2])?,
+            id: text(row[0])?, session: text(row[1])?, source: text(row[2])?, source_id: text(row[8])?,
             index: match row[3] { .Int(n) => n.to_u64(), _ => fail .Corrupt },
             date: moment(row[4]),
             excerpt,

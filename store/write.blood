@@ -3,7 +3,7 @@ namespace store
 priv const UNIQUE: i32 = 2067
 priv const PRIMARY_KEY: i32 = 1555
 
-priv fn wire<T: std.Json>(x: T) -> sqlite.Value { .Text(std.json.encode(x).replace("\"", "")) }
+fn wire<T: std.Json>(x: T) -> sqlite.Value { .Text(std.json.encode(x).replace("\"", "")) }
 
 priv fn optional(x: Option<str>) -> sqlite.Value {
     match x { .Some(s) => .Text(s.clone()), .None => .Null }
@@ -18,7 +18,7 @@ priv fn position(n: u64) -> sqlite.Value fails { Problem } {
     .Int(n.to_i64())
 }
 
-priv fn write(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error, Problem } {
+fn write(mut db: sqlite.Db, sql: str, params: [sqlite.Value]) needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let done = try { let _ = db.query(sql, params)? }
     if done is .Err(e) {
         if e.code == UNIQUE || e.code == PRIMARY_KEY { fail .Collision }
@@ -32,6 +32,17 @@ pub fn Store.put_source(mut s: Store, id: str, provider: str, root: Option<str>)
 INSERT INTO sources(id, provider, root) VALUES (?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, root = excluded.root
 """, [.Text(id.clone()), .Text(provider.clone()), optional(root)])?
+}
+
+/// Saves the exporting source's scan summary without creating a local scan.
+fn Store.put_imported(mut s: Store, source_id: str, f: contract.Freshness) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
+    if !f.valid() { fail .Corrupt }
+    write(mut s.db, """
+INSERT INTO imported(source_id, read_ms, complete_ms, gaps) VALUES (?, ?, ?, ?)
+ON CONFLICT(source_id) DO UPDATE SET read_ms = excluded.read_ms, complete_ms = excluded.complete_ms, gaps = excluded.gaps
+WHERE coalesce(excluded.read_ms, -1) > coalesce(imported.read_ms, -1)
+   OR (excluded.read_ms IS imported.read_ms AND excluded.gaps > imported.gaps)
+""", [.Text(source_id.clone()), moment(f.read_ms), moment(f.complete_ms), position(f.gaps)?])?
 }
 
 /// Records how far `stream` has been read. It commits with the messages of the same update.
@@ -103,7 +114,7 @@ ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, parent_id = exclud
     s.db.exec("RELEASE session")?
 }
 
-priv fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
+fn Store.holds(mut s: Store, session_id: str, id: str, m: Message) -> bool needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let rows = s.db.query("""
 SELECT 1 FROM messages
 WHERE id = ? AND session_id = ? AND ordinal = ? AND role = ? AND origin = ? AND body = ? AND time_ms IS ?
@@ -146,6 +157,7 @@ pub fn Store.put_repository(mut s: Store, workspace: str, repository: Option<str
     write(mut s.db, """
 UPDATE sessions SET repository = ?1, evidence = CASE WHEN ?1 IS NOT NULL THEN ?2 END
 WHERE workspace = ?3 AND (evidence IS NULL OR evidence = 'inferred')
+  AND source_id IN (SELECT id FROM sources WHERE detached = 0)
   AND (repository IS NOT ?1 OR evidence IS NOT CASE WHEN ?1 IS NOT NULL THEN ?2 END)
 """, [optional(repository), wire(evidence), .Text(workspace.clone())])?
 }
@@ -159,7 +171,13 @@ pub fn Store.rename_repository(mut s: Store, from: str, to: str) needs { sqlite.
 pub fn Store.restore(mut s: Store, record: contract.Record) needs { sqlite.Native } fails { sqlite.Error, Problem } requires s.updating {
     match record {
         .Header { .. } | .Trailer { .. } => {}
-        .Source { id, provider } => s.put_source(id, provider, .None)?,
+        .Source { id, provider, freshness, detached } => {
+            s.put_source(id, provider, .None)?
+            if detached == .Some(true) {
+                write(mut s.db, "UPDATE sources SET detached = 1 WHERE id = ?", [.Text(id.clone())])?
+            }
+            if freshness is .Some(f) { s.put_imported(id, f)? }
+        }
         .Session { id, source_id, native_id, workspace, parent_id, origin, repository, evidence } => write(mut s.db, """
 INSERT INTO sessions(id, source_id, native_id, workspace, parent_id, origin, repository, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 """, [

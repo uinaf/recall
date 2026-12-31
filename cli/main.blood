@@ -10,6 +10,7 @@ usage: recall search --workspace DIR [--all] < keywords
        recall export DIR
        recall snapshot codex --to DIR
        recall verify FILE
+       recall import FILE
        recall restore FILE --to DIR
        recall skill [AGENT [--install]]
        recall help
@@ -28,6 +29,7 @@ index run then does the same. Index and restore wait up to 10 minutes for anothe
 
 Lookups never write. Export adds a checked archive to DIR and keeps the newest two. Restore fills
 a new index in DIR, which RECALL_HOME then selects. It also reads what `cass archive export` wrote.
+Import adds a trusted Recall archive to the selected index. Conflicting history cancels the import.
 
 Skill prints the agent skill. With AGENT (claude, codex or opencode) it shows the state of the
 installed copy, and --install writes it. Your own edits and other skills stay untouched.
@@ -127,9 +129,13 @@ priv fn answer(args: [str]) -> str needs { sqlite.Native, std.sys.Clock, std.sys
             if args.len() != 2 { fail wrong(.BadArguments) }
             verify(args[1])?
         }
+        "import" => {
+            if args.len() != 2 { fail wrong(.BadArguments) }
+            load_archive(args[1], data_dir()?, true)?
+        }
         "restore" => {
             if args.len() != 4 || args[2] != "--to" { fail wrong(.BadArguments) }
-            restore(args[1], args[3])?
+            load_archive(args[1], args[3], false)?
         }
         "skill" => skill_command(args[1..])?,
         _ => fail wrong(.UnknownCommand),
@@ -368,10 +374,13 @@ priv fn verify(given: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Fa
     archived(done)
 }
 
-priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn load_archive(given: str, to: str, merge: bool) -> str needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if merge && (std.sys.Fs.lstat(given) catch { std.sys.IoError { kind, path } => fail blocked(kind, path) }).kind != .File {
+        fail Failed { code: .InvalidArchive }
+    }
     let path = absolute(given)?
     let dir = absolute(to)?
-    let done = refill(path, dir) catch {
+    let done = refill(path, dir, merge) catch {
         archive.Refusal.Incomplete => fail refused(.Incomplete),
         archive.Refusal.Busy => fail refused(.Busy),
         archive.Refusal.InUse => fail refused(.InUse),
@@ -383,6 +392,7 @@ priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Clock
         std.sys.IoError { kind, path } => fail blocked(kind, path),
         store.Problem.NotRecall => fail refused(.InUse),
         store.Problem.NewerSchema => fail refused(.InUse),
+        store.Problem.Collision => fail Failed { code: .Conflict },
         sqlite.Error { code, .. } => fail Failed { next: .None, ..broke(code, dir) },
         Failed { code, reason, next, move_away } => fail Failed { code, reason, next, move_away },
         _ => fail Failed { code: .Internal },
@@ -390,14 +400,14 @@ priv fn restore(given: str, to: str) -> str needs { sqlite.Native, std.sys.Clock
     archived(done)
 }
 
-priv fn refill(path: str, dir: str) -> archive.Receipt needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal, Failed } {
+priv fn refill(path: str, dir: str, merge: bool) -> archive.Receipt needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal, Failed } {
     if !std.sys.Fs.exists(path)? { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
     private_folder(dir)?
     let turn = claim(dir)?
     defer std.sys.Fs.close_quiet(move turn)
     let s = store.Store.create("$dir/index.db") catch { store.Problem.Corrupt => fail Failed { next: .None, ..damaged(dir) }, _ => ? }
     defer s.close()
-    archive.restore(mut s, path)?
+    if merge { archive.merge(mut s, path)? } else { archive.restore(mut s, path)? }
 }
 
 /// Makes `dir` for its owner only, and the folders above it when they are missing.
@@ -519,7 +529,7 @@ priv fn read(within: query.Scope, id: str, part: query.Part, from: u64) -> str n
         _ => fail damaged(dir),
     }
     std.json.encode(contract.ReadReply {
-        id: id.clone(), session: found.session, source: found.source, date: found.date,
+        id: id.clone(), session: found.session, source: found.source, source_id: .Some(found.source_id), date: found.date,
         excerpt: found.excerpt.text, replies: found.excerpt.replies, snapshot: at,
         truncated: if found.excerpt.truncated { .Some(true) } else { .None },
         partial: if found.excerpt.partial { .Some(true) } else { .None },
@@ -579,7 +589,8 @@ priv fn status(source: store.Source) -> contract.SourceStatus fails { std.json.B
     if count > contract.MAX_GAPS { gaps.truncate(contract.MAX_GAPS) }
     contract.SourceStatus {
         id: source.id.clone(), provider: source.provider.clone(), root: source.root.clone(), complete: source.complete(),
-        read: match source.read_ms { .Some(ms) => .Some(query.date(ms)), .None => .None }, gap_count: count, gaps,
+        read: match source.read_ms { .Some(ms) => .Some(query.date(ms)), .None => .None }, gap_count: source.archived_gaps ?? count, gaps,
+        read_ms: source.read_ms, complete_ms: source.complete_ms, detached: source.detached,
     }
 }
 

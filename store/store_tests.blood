@@ -158,7 +158,13 @@ test "restores the shared archive byte for byte" {
             s.db.exec("UPDATE state SET generation = 8")?
             let checker = contract.Checker.new()
             let out = ""
-            s.each_record() { r => out.push(checker.write(r)?) }?
+            s.each_record() { r =>
+                if r is .Header { generation, sources, .. } {
+                    out.push(checker.write(.Header { v: 2, generation, sources: sources.clone() })?)
+                } else {
+                    out.push(checker.write(r)?)
+                }
+            }?
             out.push(checker.write(checker.trailer())?)
             checker.finish()?
             assert out == archive
@@ -330,7 +336,7 @@ test "opens only an index that recall owns and understands" {
             run_sql(path, "PRAGMA user_version = -1")?
             assert open_problem(path)? == .Some(.Corrupt)
             assert create_problem(path)? == .Some(.Corrupt)
-            run_sql(path, "PRAGMA user_version = 2; DELETE FROM state")?
+            run_sql(path, "PRAGMA user_version = ${MIGRATIONS.len()}; DELETE FROM state")?
             assert open_problem(path)? == .Some(.Corrupt)
             assert create_problem(path)? == .Some(.Corrupt)
             run_sql("$path.empty", "PRAGMA user_version = 1")?

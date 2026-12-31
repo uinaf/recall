@@ -78,9 +78,12 @@ pub fn Store.local_repositories(mut s: Store) -> Vec<str> needs { sqlite.Native 
 pub fn Store.unsettled(mut s: Store) -> Vec<Place> needs { sqlite.Native } fails { sqlite.Error, Problem } {
     let out: Vec<Place> = []
     for row in s.db.query("""
+WITH attached AS (
+  SELECT workspace, repository, evidence FROM sessions JOIN sources ON sources.id = sessions.source_id WHERE detached = 0
+)
 SELECT DISTINCT o.workspace, r.repository FROM
-  (SELECT DISTINCT workspace FROM sessions WHERE workspace != '' AND (evidence IS NULL OR evidence = 'inferred')) o
-  LEFT JOIN sessions r ON r.workspace = o.workspace AND r.evidence = 'recorded' ORDER BY 1, 2
+  (SELECT DISTINCT workspace FROM attached WHERE workspace != '' AND (evidence IS NULL OR evidence = 'inferred')) o
+  LEFT JOIN attached r ON r.workspace = o.workspace AND r.evidence = 'recorded' ORDER BY 1, 2
 """, [])? {
         let workspace = text(row[0])?
         if out.is_empty() || out[out.len() - 1].workspace != workspace { out.push(Place { workspace, recorded: [] }) }
@@ -95,12 +98,21 @@ SELECT DISTINCT o.workspace, r.repository FROM
 pub fn Store.each_record(mut s: Store, visit: |contract.Record| -> () fails E) needs { sqlite.Native } fails { sqlite.Error, Problem, E } {
     s.db.exec("SAVEPOINT records")?
     defer { let _ = try s.db.exec("RELEASE records") }
-    let sources: Vec<str> = []
-    for row in s.db.query("SELECT id FROM sources ORDER BY id", [])? { sources.push(text(row[0])?) }
-    visit(.Header { v: contract.ARCHIVE_VERSION, generation: committed(mut s.db)?.to_u64(), sources })?
-    s.db.each("SELECT id, provider FROM sources ORDER BY id", []) { move row =>
-        visit(.Source { id: text(row[0])?, provider: text(row[1])? })?
-    }?
+    let sources = s.sources()?
+    let ids: Vec<str> = []
+    for source in sources { ids.push(source.id.clone()) }
+    visit(.Header { v: contract.ARCHIVE_VERSION, generation: committed(mut s.db)?.to_u64(), sources: ids })?
+    for source in sources {
+        let freshness: Option<contract.Freshness> = .None
+        if source.root.is_some() || source.archived_gaps.is_some() {
+            let gaps = source.missing() catch { std.json.Bad { .. } => fail Problem.Corrupt }
+            freshness = .Some(contract.Freshness { read_ms: source.read_ms, complete_ms: source.complete_ms, gaps })
+        }
+        visit(.Source {
+            id: source.id.clone(), provider: source.provider.clone(), freshness,
+            detached: if source.detached { .Some(true) } else { .None },
+        })?
+    }
     s.db.each("SELECT id, source_id, native_id, workspace, parent_id, origin, repository, evidence FROM sessions ORDER BY id", []) { move row =>
         let shared = maybe_text(row[6])? is .Some(name) && !name.starts_with(contract.LOCAL)
         visit(.Session {
