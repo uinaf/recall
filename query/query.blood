@@ -59,7 +59,7 @@ pub struct Found { pub here: Matches, pub elsewhere: Matches, pub replies: Match
 priv const VISIBLE: str = """
 FROM sessions s JOIN messages m ON m.session_id = s.id JOIN sources x ON x.id = s.source_id
 WHERE m.role = 'user' AND (?1 OR (m.origin = 'original' AND s.origin = 'root'))
-  AND (x.detached = 0 OR nullif(s.repository, '') IS NULL OR ?6 OR s.repository IN (?4, ?5))
+  AND (s.id IN (SELECT id FROM temp.own) OR x.detached = 0 OR nullif(s.repository, '') IS NULL OR ?6 OR s.repository IN (?4, ?5))
 """
 priv const HERE: str = "s.workspace IN (?2, ?3)"
 priv const ELSEWHERE: str = "s.repository IN (?4, ?5) AND s.workspace NOT IN (?2, ?3, '')"
@@ -134,8 +134,8 @@ priv fn matches(mut s: store.Store, terms: [str], or_weak: bool, find: |mut stor
 
 /// Finds the conversation of each caller: its sessions and their parents, which hold the user's own
 /// turns. Descendants are subagents or forks, and stay ordinary. `echo` holds the latest user prompt
-/// of each such session, so a search does not match the question that asked it. UNION drops repeats,
-/// which ends the walk when parents form a circle.
+/// of each such session and any queued prompts after the active one, so a search does not match the
+/// question that asked it. UNION drops repeats, which ends the walk when parents form a circle.
 priv fn mark_callers(mut s: store.Store, callers: [(str, str)]) needs { sqlite.Native } fails { sqlite.Error } {
     let _ = s.ask("CREATE TEMP TABLE IF NOT EXISTS own(id TEXT PRIMARY KEY)", [])?
     let _ = s.ask("DELETE FROM temp.own", [])?
@@ -154,7 +154,11 @@ SELECT id FROM above
     let _ = s.ask("""
 INSERT OR IGNORE INTO temp.echo
 SELECT m.key FROM messages m WHERE m.session_id IN (SELECT id FROM temp.own) AND m.role = 'user'
-  AND m.ordinal = (SELECT max(ordinal) FROM messages WHERE session_id = m.session_id AND role = 'user')
+  AND (
+    m.ordinal >= coalesce((SELECT max(ordinal) FROM messages WHERE session_id = m.session_id AND role = 'user'
+      AND json_extract(metadata, '$$.queued') IS NULL), 9223372036854775807)
+    OR m.ordinal = (SELECT max(ordinal) FROM messages WHERE session_id = m.session_id AND role = 'user')
+  )
 """, [])?
 }
 

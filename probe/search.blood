@@ -41,14 +41,17 @@ priv fn group(g: contract.Group) -> Option<contract.Group> {
     if g.results.is_empty() { .None } else { .Some(g.clone()) }
 }
 
-priv fn family(rows: [Talk], n: u64) -> u64 {
-    let root = n
+/// Whether `n` is the caller's session or one of its parents.
+priv fn own(rows: [Talk], caller: u64, n: u64) -> bool {
+    let cur = n
     for _ in 0..rows.len() {
-        let before = root
-        for t in rows { if t.n == root && t.parent != 0 { root = t.parent } }
-        if root == before { break }
+        if cur == caller { return true }
+        let next: u64 = 0
+        for t in rows { if t.n == cur { next = t.parent } }
+        if next == 0 { return false }
+        cur = next
     }
-    root
+    false
 }
 
 priv fn mirrored(rows: [Talk], t: Talk) -> bool {
@@ -60,7 +63,6 @@ priv fn mirrored(rows: [Talk], t: Talk) -> bool {
 
 priv fn reference(mut db: sqlite.Db, rows: [Talk], home: str, source: str, words: str) -> contract.SearchReply needs { sqlite.Native } fails { sqlite.Error } {
     let wanted = stems(mut db, words)?
-    let excluded = family(rows, 91)
     let groups: Vec<contract.Group> = []
     let strong = false
     for section in 0..3 {
@@ -68,7 +70,7 @@ priv fn reference(mut db: sqlite.Db, rows: [Talk], home: str, source: str, words
         let partial: Vec<contract.Reference> = []
         let lengths: Map<str, u64> = Map.new()
         for t in rows {
-            if family(rows, t.n) == excluded { continue }
+            if own(rows, 91, t.n) { continue }
             if section < 2 && (section == 1) != t.away { continue }
             let texts: Vec<str> = [t.prompt.clone()]
             if section == 2 { texts = t.replies.clone() }

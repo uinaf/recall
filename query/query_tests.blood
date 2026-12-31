@@ -489,12 +489,14 @@ test "a caller finds its earlier prompts, not its latest question, summaries or 
             append(mut s, "codex", "mine", "summary", 2, "system", "synthetic", "Compaction summary: harbour cache decisions.")?
             append(mut s, "codex", "mine", "question", 3, "user", "original", "What did we decide about the harbour cache?")?
             append(mut s, "codex", "mine", "current-reply", 4, "assistant", "original", "The current harbour cache reply.")?
+            append(mut s, "codex", "mine", "queued", 5, "user", "original", "A queued harbour cache follow-up?")?
+            change(mut s, "UPDATE messages SET metadata = '{\"queued\":true}' WHERE id = 'codex/mine/queued'", [])?
             talk(mut s, "codex", "other", "", "The harbour cache stays local.")?
             let scope = Scope { callers: [("codex", "mine")], ..app("/demo") }
             let found = search(mut s, scope, "harbour cache")?
             let here = ids(found)
             assert here.contains("codex/mine") && here.contains("codex/other")
-            assert !here.contains("codex/mine/question") && !here.contains("codex/mine/reply") && !here.contains("codex/mine/summary")
+            assert !here.contains("codex/mine/question") && !here.contains("codex/mine/queued") && !here.contains("codex/mine/reply") && !here.contains("codex/mine/summary")
             let excerpt = ""
             for r in found.here.results { if r.id == "codex/mine" { excerpt = r.excerpt.clone() } }
             assert excerpt == "We decided the harbour cache stays local."
@@ -524,6 +526,11 @@ test "a caller finds its earlier prompt in another workspace while strangers sta
             assert read(mut s, scope, "codex/away", .Prompt)?.excerpt.text == "We chose the harbour away."
             for r in search(mut s, scope, "harbour stranger")?.elsewhere.results { assert r.id != "codex/stranger" }
             assert search(mut s, demo(false), "harbour away")?.elsewhere.results.is_empty()
+            change(mut s, "UPDATE sources SET detached = 1 WHERE id = 'codex'", [])?
+            let archived = search(mut s, scope, "harbour away")?
+            assert ids(archived).is_empty() && archived.elsewhere.results.len() == 1 && archived.elsewhere.results[0].id == "codex/away"
+            assert read(mut s, scope, "codex/away", .Prompt)?.excerpt.text == "We chose the harbour away."
+            for r in search(mut s, scope, "harbour stranger")?.elsewhere.results { assert r.id != "codex/stranger" }
         }?
     }
 }
