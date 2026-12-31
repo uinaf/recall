@@ -245,6 +245,7 @@ check index stale
 for v in 1 2; do
   home=$scratch/legacy$v
   mkdir "$home"
+  if [ "$v" = 2 ]; then run restore "$fixtures/archive-v2.jsonl" --to "$home/.local/share/recall"; fi
   run import "$fixtures/archive-v$v.jsonl"
   run doctor
   check 'sources[0].detached' 1

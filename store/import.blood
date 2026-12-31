@@ -29,6 +29,8 @@ pub fn Import.accept(mut incoming: Import, mut s: Store, r: contract.Record) nee
                     let _ = incoming.protected_sources.insert(id.clone())
                     return
                 }
+                // An older restore can already hold this origin without a live binding.
+                write(mut s.db, "UPDATE sources SET detached = 1 WHERE id = ? AND detached = 0", [key])?
             }
             if freshness is .Some(f) { s.put_imported(id, f)? }
         }
