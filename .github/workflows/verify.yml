@@ -24,3 +24,19 @@ jobs:
           version: 2026.12.18
       - run: mise run verify
       - uses: uinaf/.github/.github/actions/scan@673c908af2bb38ca2a43758b70be756719116003 # v4.16.0
+
+  slow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ci/two-minute-prs
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          version: 2026.12.18
+      - run: packaging/stamp.sh 0.0.1
+      - run: mise run release
+      - run: 'mise run smoke ::: privacy'
+      - run: packaging/pack.sh dist/recall dist/release
