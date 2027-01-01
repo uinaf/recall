@@ -197,3 +197,12 @@ test "turns the MessagePack of cass into JSON" {
         assert (try unpack(std.enc.hex_decode_vec(bad)?)).is_err()
     }
 }
+
+test "refuses MessagePack over either size limit" {
+    let over = MAX_CASS_LINE + 1
+    let long = Vec.filled<u8>(over, 0xc0)
+    assert (try unpack(long)) == .Err(msgpack.Error { at: 0, fault: .InputTooLarge { size: over, max: MAX_CASS_LINE } })
+    // The header of a string one byte longer than the limit, without its text.
+    let header = std.enc.hex_decode_vec("db10000001")?
+    assert (try unpack(header)) == .Err(msgpack.Error { at: 0, fault: .StringLimit { len: over, max: MAX_CASS_LINE } })
+}

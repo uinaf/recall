@@ -277,7 +277,7 @@ priv fn CassReader.cells(r: CassReader, json: std.json.Cursor) -> CassRow fails 
 
 /// The MessagePack value in `src` as JSON. Binary data becomes null, because cass stores none.
 priv fn unpack(src: [u8]) -> str fails { msgpack.Error } {
-    let doc = msgpack.decode_doc_with(src, msgpack.Options { max_bytes: MAX_CASS_LINE, max_string_bytes: MAX_CASS_LINE.to_u32() })?
+    let doc = msgpack.Doc.decode(src, msgpack.Options { max_bytes: MAX_CASS_LINE, max_string_bytes: MAX_CASS_LINE.to_u32() })?
     let out = ""
     push_json(mut out, doc, doc.root())
     out
