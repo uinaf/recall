@@ -4,13 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  pull_request:
-    paths: [packaging/**, .github/workflows/release.yml]
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && github.ref || format('{0}-main', github.repository) }}
+  group: release-${{ github.repository }}-main
   cancel-in-progress: false
   queue: max
 
@@ -45,6 +43,8 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
       - run: mise run release
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: 'mise run smoke ::: privacy'
       - run: packaging/pack.sh dist/recall dist/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

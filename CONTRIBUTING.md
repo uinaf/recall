@@ -71,7 +71,8 @@ Use a [Conventional Commits](https://www.conventionalcommits.org) title.
 
 ## Releases
 
-Run [Release](.github/workflows/release.yml) manually to rehearse installation
-without signing or publishing. Only pushes to `main` can publish.
+[Release](.github/workflows/release.yml) tests the commit it releases and publishes
+nothing if a check fails. Run it manually to rehearse installation without signing
+or publishing, such as after a change to `packaging/`. Only pushes to `main` can publish.
 If publication stops, follow the [shared recovery steps](https://github.com/uinaf/.github#publish-cli-archives)
 with the original run.
