@@ -72,7 +72,10 @@ thread() {
   } >"$home/.codex/sessions/rollout-$id.jsonl"
 }
 
-expect 0 "recall 0.0.0 (sqlite 3.55.0)" --version
+# Release checks run this without the fetched sources, so read the pin. 3XXYYZZ is 3.XX.YY.
+sqlite=$(sed -n 's/^archive=sqlite-amalgamation-\([0-9]*\)$/\1/p' "$(dirname "$0")/fetch-sqlite.sh")
+sqlite=$((sqlite / 1000000)).$((sqlite / 10000 % 100)).$((sqlite / 100 % 100))
+expect 0 "recall 0.0.0 (sqlite $sqlite)" --version
 expect 2 "$(refused_input unknown_command)" --unknown
 grep -q '^usage: ' "$home/stderr" || { echo "a command mistake does not print the usage" >&2; exit 1; }
 expect 2 "$(refused_input unknown_command)"

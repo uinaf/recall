@@ -23,7 +23,7 @@ pub enum Mode { ReadOnly, ReadWrite, Create }
 /// `scanned` counts the rows that finished statements stepped over without the help of an index.
 pub linear struct Db { priv raw: RawDb, pub scanned: u64 }
 
-/// The linked SQLite version, such as `3.55.0`.
+/// The linked SQLite version, such as `1.2.3`.
 pub fn version() -> str needs { Native } {
     let n = Native.version_number()
     "${n / 1000000}.${n / 1000 % 1000}.${n % 1000}"

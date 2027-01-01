@@ -31,7 +31,7 @@ Keep running [the full privacy checks](.agents/skills/verify-privacy/SKILL.md) t
 ### Timing sensitivity
 
 On one idle host run `mise run timing` from the same checkout. This opt-in
-experiment needs Python 3.11+ with SQLite support and `/usr/bin/time` (GNU
+experiment needs Python with SQLite support and `/usr/bin/time` (GNU
 time on Linux). Keep the console log and `dist/timing-*.jsonl`. Don't run
 other jobs on that host during collection. On Linux, `taskset -c 2 mise run timing`
 pins the experiment to CPU 2 if that CPU is available.
