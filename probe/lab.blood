@@ -90,6 +90,8 @@ fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sy
     let path = scratch.join("candidate")?
     let checkout = Checkout { root, blood: blood.clone() }
     checkout.unpack(base, BASE)?
+    // Blood 0.0.29 renamed this function. Nothing else in the baseline changes.
+    let _ = plant("$base/adapters/cass.blood", "msgpack.decode_doc_with(", "msgpack.Doc.decode(")?
     checkout.unpack(path, head)?
     let baseline = build(base, blood, "baseline")?
     let legacy = scratch.join("legacy")?

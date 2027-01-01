@@ -20,6 +20,7 @@ The [probe](probe/lab.blood) builds that commit and `HEAD` in scratch directorie
 Commit product changes first. The candidate probe comes from the working tree.
 The baseline uses the last [probe](https://github.com/uinaf/recall/tree/d4883cd/probe) for its reply format and handling of forks.
 Both builds use the current checkout's compiler, package lock and checked SQLite sources.
+The probe renames one removed `msgpack` call in the baseline so that it compiles.
 
 The [reference](probe/search.blood) uses SQLite for tokenization and counts distinct matches in Blood.
 It checks equal-score ties and hand-picked rankings. It does not independently verify SQLite or general BM25 scores.
