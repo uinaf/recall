@@ -133,7 +133,7 @@ test "a later export can supply a missing repository without changing citations"
             assert s.ask("SELECT count(*) FROM messages", [])? == [[.Int(5)]]
             s.update() { mut s => s.put_recorded("local-1", "s2", "example.org/other")? }?
             let conflict = false
-            let _ = merge(mut s, named) catch { store.Problem.Collision => { conflict = true; verify(named)? }, _ => ? }
+            let _ = merge(mut s, named) catch { store.Conflict.Session(id) => { conflict = id == contract.derive_id("s", ["local-1", "s2"]); verify(named)? }, _ => ? }
             assert conflict
         }?
     }

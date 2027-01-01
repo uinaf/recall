@@ -19,7 +19,9 @@ pub enum Value { Null, Int(i64), Real(f64), Text(str), Opaque }
 pub enum Mode { ReadOnly, ReadWrite, Create }
 
 /// An open connection. Every statement is finalized before a call returns.
-pub linear struct Db { priv raw: RawDb }
+///
+/// `scanned` counts the rows that finished statements stepped over without the help of an index.
+pub linear struct Db { priv raw: RawDb, pub scanned: u64 }
 
 /// The linked SQLite version, such as `3.55.0`.
 pub fn version() -> str needs { Native } {
@@ -81,7 +83,7 @@ priv fn connect(path: str, flags: i32) -> Db needs { Native } fails { Error } {
         fail error
     }
     let _ = Native.busy_timeout(raw, 5000)
-    Db { raw }
+    Db { raw, scanned: 0 }
 }
 
 /// Keeps the write-ahead log and its index on disk after the last writer closes, emptied. A reader
@@ -94,7 +96,7 @@ pub fn Db.persist_log(mut db: Db) needs { Native } fails { Error } {
 }
 
 pub fn Db.close(move db: Db) needs { Native } {
-    let Db { raw } = move db
+    let Db { raw, .. } = move db
     let code = Native.close(raw)
     assert code == 0
 }
@@ -137,6 +139,7 @@ pub fn Db.each(mut db: Db, sql: str, params: [Value], visit: |move Vec<Value>| -
         for i in 0..Native.column_count(stmt) { row.push(column(stmt, i)?) }
         visit(move row)?
     }
+    db.scanned += Native.statement_status(stmt, FULLSCAN_STEP, 0).to_u64()
 }
 
 /// Runs `body` in one immediate transaction. Any failure rolls every change back.

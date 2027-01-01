@@ -8,6 +8,7 @@ priv const OPEN_EXRESCODE: i32 = 33554432
 priv const FCNTL_PERSIST_WAL: i32 = 10
 priv const ROW: i32 = 100
 priv const DONE: i32 = 101
+priv const FULLSCAN_STEP: i32 = 1
 priv const TRANSIENT: i64 = -1
 
 @repr(transparent) @derive(Copy)
@@ -33,6 +34,7 @@ pub extern service Native {
     priv fn prepare(db: RawDb, sql: std.ffi.CStr, len: i32, mut stmt: RawStmt, tail: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_prepare_v2"
     priv fn finalize(stmt: RawStmt) -> i32 = "sqlite3_finalize"
     priv fn step(stmt: RawStmt) -> i32 = "sqlite3_step"
+    priv fn statement_status(stmt: RawStmt, counter: i32, reset: i32) -> i32 = "sqlite3_stmt_status"
     priv fn bind_count(stmt: RawStmt) -> i32 = "sqlite3_bind_parameter_count"
     priv fn bind_null(stmt: RawStmt, index: i32) -> i32 = "sqlite3_bind_null"
     priv fn bind_int(stmt: RawStmt, index: i32, value: i64) -> i32 = "sqlite3_bind_int64"

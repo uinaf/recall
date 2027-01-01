@@ -178,7 +178,7 @@ pub fn restore(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, 
 }
 
 /// Check the same stream we apply. A late error, including a bad trailer, rolls back all sources.
-pub fn merge(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, Refusal } {
+pub fn merge(mut s: store.Store, path: str) -> Receipt needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error, store.Problem, store.Conflict, std.sys.IoError, contract.ArchiveError, Refusal } {
     s.import_records() { mut s =>
         let incoming = store.Import.new()
         scan(path) { r => incoming.accept(mut s, r)? }?

@@ -612,3 +612,49 @@ test "a caller finds and reads its own earlier prompt" {
         }?
     }
 }
+
+/// For each of `scopes`, the number of prompts that a search finds, and how many rows that search and a
+/// read of `id` step over without an index.
+fn scanned(mut s: store.Store, scopes: [Scope], id: str) -> Vec<u64> needs { sqlite.Native } fails { sqlite.Error, store.Problem, Miss } {
+    let out: Vec<u64> = []
+    for scope in scopes {
+        let before = s.scanned()
+        let found = search(mut s, scope, "harbour")?
+        out.push(found.here.results.len() + found.elsewhere.results.len())
+        out.push(s.scanned() - before)
+        before = s.scanned()
+        let _ = missed(mut s, scope, id, .Replies)?
+        out.push(s.scanned() - before)
+    }
+    out
+}
+
+test "a lookup never walks through the messages of other repositories" {
+    provide { sqlite.Native, std.sys.Host } {
+        with_history() { mut s =>
+            for (name, workspace) in [("mine", "/demo"), ("near", "/demo/other"), ("away", "/outside"), ("stranger", "/elsewhere")] {
+                talk(mut s, "codex", name, "", "The harbour plan of $name", workspace)?
+                append(mut s, "codex", name, "reply", 1, "assistant", "original", "The harbour reply of $name")?
+                append(mut s, "codex", name, "latest", 2, "user", "original", "The harbour question of $name")?
+            }
+            change(mut s, "UPDATE sessions SET repository = 'a.b/other' WHERE native_id IN ('away', 'stranger')", [])?
+            let local = Scope { repository: repository.Names { local: .Some("local:/x") }, ..demo(false) }
+            let scopes = [
+                app("/demo"), Scope { all: true, ..app("/demo") }, demo(false), local,
+                Scope { callers: [("codex", "mine")], ..app("/demo") }, Scope { callers: [("codex", "away")], ..app("/demo") },
+                Scope { all: true, callers: [("codex", "away")], ..app("/demo") }, Scope { callers: [("codex", "nobody")], ..app("/demo") },
+            ]
+            for detached in 0..2 {
+                change(mut s, "UPDATE sources SET detached = ? WHERE id = 'codex'", [.Int(detached.to_i64())])?
+                let few = scanned(mut s, scopes, "codex/mine")?
+                assert few[0] > 0
+                change(mut s, """
+INSERT INTO messages(id, session_id, ordinal, role, origin, body, time_ms, native_key, kind, partial, metadata)
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+SELECT 'more-' || ?1 || '-' || i, 'codex/stranger', ?1 * 1000 + 10 + i, 'user', 'original', 'More harbour talk', i, 'n' || i, 'native', 0, '{}' FROM n
+""", [.Int(detached.to_i64())])?
+                assert scanned(mut s, scopes, "codex/mine")? == few
+            }
+        }?
+    }
+}

@@ -63,6 +63,9 @@ WHERE m.role = 'user' AND (?1 OR (m.origin = 'original' AND s.origin = 'root'))
 """
 priv const HERE: str = "s.workspace IN (?2, ?3)"
 priv const ELSEWHERE: str = "s.repository IN (?4, ?5) AND s.workspace NOT IN (?2, ?3, '')"
+/// The sessions of the callers, [[HERE]] and [[ELSEWHERE]]. One `OR` over all three can use no index, and SQLite
+/// then reads every message of every repository.
+priv const INSIDE: str = "s.id IN (SELECT id FROM temp.own UNION SELECT s.id FROM sessions s WHERE $HERE UNION SELECT s.id FROM sessions s WHERE $ELSEWHERE)"
 
 /// The prompts that one search has found to be visible, so that it looks through every session only once.
 priv const FOUND: str = """
@@ -103,7 +106,7 @@ pub fn search(mut s: store.Store, scope: Scope, keywords: str) -> Found needs { 
         if kept.is_empty() { return out }
         let params = bindings(mut s, scope)?
         mark_callers(mut s, scope.callers)?
-        let _ = s.ask("CREATE TEMP TABLE visible AS SELECT m.key, m.time_ms $VISIBLE AND m.key NOT IN (SELECT key FROM temp.echo) AND (s.id IN (SELECT id FROM temp.own) OR ($HERE OR $ELSEWHERE)) ORDER BY m.key", params)?
+        let _ = s.ask("CREATE TEMP TABLE visible AS SELECT m.key, m.time_ms $VISIBLE AND m.key NOT IN (SELECT key FROM temp.echo) AND $INSIDE ORDER BY m.key", params)?
         let _ = s.ask("CREATE INDEX temp.visible_time ON visible(time_ms) WHERE time_ms IS NOT NULL", [])?
         gather(mut s, "prompts", HERE, params[..3])?
         out.here = matches(mut s, kept, true) { mut s, expression => ranked(mut s, "prompts", expression)? }?

@@ -186,6 +186,10 @@ run import "$new"
 run import "$old"
 call 6 import "$scratch/divergent/recall-000001.jsonl"
 check error.code conflict
+# The two histories part at this prompt. Name its record, and show none of its text.
+parted=$(sed -n 's/^{"type":"message","id":"\(m[0-9a-f]*\)","session_id":"\(s[0-9a-f]*\)".*Different fork?.*/session \2, message \1/p' "$scratch/divergent/recall-000001.jsonl")
+[ -n "$parted" ] || fail 'missing the diverging prompt'
+[ "$(cat errors)" = "the archive conflicts with the index at $parted" ] || fail 'a conflict does not name its record'
 absent westbound here
 save replayed 2 3 8
 check sha256 "$checksum"

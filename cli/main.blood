@@ -395,6 +395,9 @@ priv fn load_archive(given: str, to: str, merge: bool) -> str needs { sqlite.Nat
         store.Problem.NotRecall => fail refused(.InUse),
         store.Problem.NewerSchema => fail refused(.InUse),
         store.Problem.Collision => fail Failed { code: .Conflict },
+        store.Conflict.Source(id) => fail disagrees("source ${std.json.encode(id)}"),
+        store.Conflict.Session(id) => fail disagrees("session $id"),
+        store.Conflict.Message { id, session_id } => fail disagrees("session $session_id, message $id"),
         sqlite.Error { code, .. } => fail Failed { next: .None, ..broke(code, dir) },
         Failed { code, reason, next, move_away } => fail Failed { code, reason, next, move_away },
         _ => fail Failed { code: .Internal },
@@ -402,7 +405,13 @@ priv fn load_archive(given: str, to: str, merge: bool) -> str needs { sqlite.Nat
     archived(done)
 }
 
-priv fn refill(path: str, dir: str, merge: bool) -> archive.Receipt needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { sqlite.Error, store.Problem, std.sys.IoError, contract.ArchiveError, archive.Refusal, Failed } {
+/// Names the record that stopped an import. Its text stays out, because standard error often ends up in a log.
+priv fn disagrees(record: str) -> Failed needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("the archive conflicts with the index at $record")
+    Failed { code: .Conflict }
+}
+
+priv fn refill(path: str, dir: str, merge: bool) -> archive.Receipt needs { sqlite.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { sqlite.Error, store.Problem, store.Conflict, std.sys.IoError, contract.ArchiveError, archive.Refusal, Failed } {
     if !std.sys.Fs.exists(path)? { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
     private_folder(dir)?
     let turn = claim(dir)?
