@@ -7,7 +7,10 @@ fn code_of(r: Result<Vec<Vec<Value>>, Error>) -> i32 {
 }
 
 test "links the pinned SQLite" {
-    provide { Native } { assert version() == "3.55.0" }
+    provide { Native, std.sys.Host } {
+        let header = std.sys.Fs.read_text("native/vendor/sqlite3.h")?
+        assert header.contains("#define SQLITE_VERSION        \"${version()}\"")
+    }
 }
 
 test "links SQLite with FTS5 and without extension loading" {

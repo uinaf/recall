@@ -248,8 +248,9 @@ def measure(fixture, bins, emit):
 
 
 def main():
+    require(sys.version_info >= (3, 11), "needs Python 3.11 or newer")
     check_statistics()
-    base, head, compiler, *paths = sys.argv[1:]
+    base, head, compiler, sqlite, *paths = sys.argv[1:]
     require(len(paths) == 4, "expected four optimized binaries")
     bins = dict(zip(BUILDS, map(Path, paths)))
     hashes = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in bins.items()}
@@ -261,7 +262,7 @@ def main():
         def emit(**data):
             print(json.dumps(dict(case=case, **data)), file=log, flush=True)
 
-        emit(baseline=base, candidate=head, compiler=compiler, sqlite="3.55.0", sha256=hashes,
+        emit(baseline=base, candidate=head, compiler=compiler, sqlite=sqlite, sha256=hashes,
              harness=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
              python=platform.python_version(), flags="--release --opt 3",
              equal_builds=hashes["baseline"] == hashes["candidate"], pairs=PAIRS,

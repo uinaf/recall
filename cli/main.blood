@@ -597,5 +597,5 @@ priv fn status(source: store.Source) -> contract.SourceStatus fails { std.json.B
 }
 
 test "names the program and the SQLite it embeds" {
-    assert version_line("3.55.0") == "recall 0.0.0 (sqlite 3.55.0)\n"
+    assert version_line("1.2.3") == "recall 0.0.0 (sqlite 1.2.3)\n"
 }

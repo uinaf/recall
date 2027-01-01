@@ -21,7 +21,7 @@ pub enum Mode { ReadOnly, ReadWrite, Create }
 /// An open connection. Every statement is finalized before a call returns.
 pub linear struct Db { priv raw: RawDb }
 
-/// The linked SQLite version, such as `3.55.0`.
+/// The linked SQLite version, such as `1.2.3`.
 pub fn version() -> str needs { Native } {
     let n = Native.version_number()
     "${n / 1000000}.${n / 1000 % 1000}.${n % 1000}"

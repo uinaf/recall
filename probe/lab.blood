@@ -82,7 +82,6 @@ fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sy
     let words = version.split(" ")
     let pins = std.text.from_utf8_lossy(std.sys.Fs.read("$root/mise.toml")?)
     expect(words.len() > 1 && words[0] == "blood" && pins.contains("\"github:anomalyco/blood\" = \"v${words[1]}\""), "compiler is not the one in mise.toml: $version")?
-    expect(sqlite.version() == "3.55.0", "review lab pins")?
     std.sys.Stdio.write_out("seed=$SEED baseline=$BASE candidate=$head compiler=$version flags=--release,--opt=3 sqlite=${sqlite.version()}\n")?
     let scratch = std.r#test.TempDir.with_prefix("recall-build")?
     defer { scratch.close() ?? () }
@@ -90,7 +89,7 @@ fn lab(args: [str]) -> u8 needs { sqlite.Native, std.sys.Env, std.sys.Fs, std.sy
     let path = scratch.join("candidate")?
     let checkout = Checkout { root, blood: blood.clone() }
     checkout.unpack(base, BASE)?
-    // Blood 0.0.29 renamed this function. Nothing else in the baseline changes.
+    // Blood has since renamed this function. Nothing else in the baseline changes.
     let _ = plant("$base/adapters/cass.blood", "msgpack.decode_doc_with(", "msgpack.Doc.decode(")?
     checkout.unpack(path, head)?
     let baseline = build(base, blood, "baseline")?
@@ -116,7 +115,7 @@ let args = std.os.args()
         std.sys.write_text(query, original)?
         let restored = build(path, blood, "restored")?
         both(restored)?
-        let summary = tool(checkout.root, "python3", ["probe/timing.py", BASE, head.clone(), version.clone(),
+        let summary = tool(checkout.root, "python3", ["probe/timing.py", BASE, head.clone(), version.clone(), sqlite.version(),
             baseline, candidate, slow, restored])?
         std.sys.Stdio.write_out("$summary\n")?
         return 0
