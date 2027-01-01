@@ -23,3 +23,4 @@ jobs:
         with:
           version: 2026.12.18
       - run: mise run verify
+      - uses: uinaf/.github/.github/actions/scan@673c908af2bb38ca2a43758b70be756719116003 # v4.16.0
