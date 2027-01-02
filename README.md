@@ -1,4 +1,4 @@
-![recall — find and cite local coding conversations.](https://uinaf.dev/og/banner/recall.png)
+![recall — find and cite local coding conversations.](assets/banner.webp)
 
 # recall
 
