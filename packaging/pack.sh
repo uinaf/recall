@@ -11,8 +11,9 @@ case "$(uname -sm)" in
 esac
 
 name=recall-$version-$target
-mkdir -p "$out/$name/docs"
+mkdir -p "$out/$name/docs" "$out/$name/assets"
 cp docs/reference.md "$out/$name/docs/"
+cp assets/banner.webp "$out/$name/assets/"
 cp "$bin" "$out/$name/recall"
 cp README.md LICENSE packaging/NOTICE "$out/$name/"
 packaging/archive.sh "$out/$name"

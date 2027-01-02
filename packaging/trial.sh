@@ -10,6 +10,7 @@ want=$(cut -d' ' -f1 "$archive.sha256")
 tar -xzf "$archive" -C "$dir"
 bin=$dir/$(basename "$archive" .tar.gz)/recall
 cmp docs/reference.md "$(dirname "$bin")/docs/reference.md"
+cmp assets/banner.webp "$(dirname "$bin")/assets/banner.webp"
 
 case "$(uname -s)" in
   Darwin)
