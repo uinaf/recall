@@ -89,8 +89,8 @@ outside searchable history, without encryption or redaction.
 Give `search` and `read` an absolute `--workspace DIR` without `..` components.
 The filesystem root is invalid. Search takes 1 to 12 keywords on standard input.
 It covers typed prompts and subsequent agent messages, including progress updates.
-Use `--all` for subagents and turns without a typed prompt. Slash command
-answers without a prompt to cite stay out.
+Use `--all` for subagents and turns without a typed prompt. Search never finds
+the answer to a slash command, even with `--all`, because there is no prompt to cite.
 
 Recall skips a transcript of more than 1 GiB. `recall doctor` lists it as `unreadable`.
 
@@ -109,8 +109,8 @@ Lookups never wait for that lock or write to the index.
 
 `search` and `read` include indexed human prompts from the current conversation
 and its parents, even before compaction or across repositories. To avoid matching
-the question itself, `search` skips each session's latest prompt. If the newest
-message is a queued follow-up, it also skips the last non-queued prompt.
+the question itself, `search` skips the latest prompt of each of these sessions.
+If the newest message is a queued follow-up, it also skips the last non-queued prompt.
 
 Compaction summaries aren't user prompts. Delegated tasks and replayed context
 need `--all`. Credit `replies` to the agent, never the user.

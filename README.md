@@ -45,14 +45,14 @@ recall read ID --workspace "$PWD"
 recall read ID --workspace "$PWD" --reply
 ```
 
-Search includes worktrees and other clones of the same repository.
-[The current conversation](docs/reference.md#the-current-conversation) can
-cross repositories. `recall --help` lists commands.
+Search stays in this repository, including its worktrees and other clones.
+The one exception is [the current conversation](docs/reference.md#the-current-conversation)
+and its parents, which can come from other repositories. `recall --help` lists commands.
 
 ## Back up
 
-Recall keeps indexed history even after agents delete transcripts.
-Export it before moving machines:
+Agents delete old transcripts, so the index can hold the only copy. Export it
+regularly, and before moving machines:
 
 ```sh
 recall export ~/recall-archives
