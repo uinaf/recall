@@ -2,21 +2,8 @@
 
 # recall
 
-Find what you told your coding agent, and what it answered.
-
-```console
-$ echo 'index local' | recall search --workspace ~/acme
-{"v":1,"results":[{"id":"m7c1e","session":"5f0d2a","source":"codex","index":1,"date":"2026-01-02T10:00:00Z","excerpt":"Keep the index local?"}]}
-
-$ recall read m7c1e --workspace ~/acme
-{"v":1,"id":"m7c1e","session":"5f0d2a","source":"codex","date":"2026-01-02T10:00:00Z","excerpt":"Keep the index local?"}
-
-$ recall read m7c1e --workspace ~/acme --reply
-{"v":1,"id":"m7c1e","session":"5f0d2a","source":"codex","date":"2026-01-02T10:00:00Z","excerpt":"Yes. Use SQLite."}
-```
-
-Recall searches the history that OpenCode, Codex, Claude Code and Antigravity
-already keep on your machine. It is one binary, with no account and no daemon.
+Find your prompts and replies in local OpenCode, Codex, Claude Code and
+Antigravity history. Recall is one binary, with no account or daemon.
 
 ## Install
 
@@ -44,45 +31,45 @@ recall index
 recall skill claude --install   # or codex, or opencode
 ```
 
-Now ask it:
+Ask “What did we decide about retries last week?” The skill tells the agent
+to find the prompt, read the reply and cite the source, session and date.
+If the index may be missing the answer,
+it tells the agent to run `recall index` once and search again.
 
-> What did we decide about retries last week?
+To look it up yourself, run these in your project. Replace `ID` with a
+prompt's `id` from the search results:
 
-The agent finds your prompt, reads the reply, and cites the session and date. It
-looks only at conversations in the same repository, including its worktrees and
-other clones. When the index is behind, it runs `recall index` again, which takes
-a second or two.
+```sh
+echo 'retries' | recall search --workspace "$PWD"
+recall read ID --workspace "$PWD"
+recall read ID --workspace "$PWD" --reply
+```
 
-`recall doctor` shows which agents the index covers, and `recall --help` lists
-every command.
+Search stays in this repository, including its worktrees and other clones.
+The one exception is [the current conversation](docs/reference.md#the-current-conversation)
+and its parents, which can come from other repositories. `recall --help` lists commands.
 
 ## Back up
 
-For a separate, unencrypted copy of Codex's raw history, run
-`recall snapshot codex --to /absolute/path/to/new-folder`. This reads
-`CODEX_HOME` (default `~/.codex`) and includes deleted threads still present
-in the databases. It bypasses search filters and redaction. Keep the folder
-private and encrypt it before upload. This command leaves the index alone.
-
-Agents delete old transcripts, but Recall keeps what it has read. Export it to an
-archive:
+Agents delete old transcripts, so the index can hold the only copy. Export it
+regularly, and before moving machines:
 
 ```sh
 recall export ~/recall-archives
 ```
 
-To search another computer's history alongside yours, bring a trusted export
-here as a private local file. Run `recall import ~/incoming/recall-000001.jsonl`
-and use your usual `search` and `read` commands. Repeat for each new export.
-`recall doctor` shows when each source was last read. See [import and freshness](docs/reference.md#import-and-freshness).
-
-On a new machine, restore the archive before the first `recall index`:
+On a new machine, restore your archive before the first `recall index`:
 
 ```sh
 recall restore ~/recall-archives/recall-000001.jsonl --to ~/.local/share/recall
 ```
 
-Coming from cass? `recall restore` also reads what `cass archive export` wrote.
+- `restore` also accepts [cass exports](docs/reference.md#archives).
+- For another computer's history, [import each trusted export](docs/reference.md#import-and-freshness)
+  from a private local file, then use `search` and `read` as usual.
+  `recall doctor` shows which agents are indexed and when each source was read.
+- [Raw Codex recovery](docs/reference.md#raw-codex-recovery) includes deleted
+  threads still in the databases. The copies are unencrypted and unredacted.
 
 ## Privacy
 
