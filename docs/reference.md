@@ -4,11 +4,13 @@ Every reply except the skill, help and version text is one JSON object on standa
 
 ## Replies
 
+An agent's reply can describe a change that never happened. Check the code.
+
 In both `recall search` and `recall read`:
 
 | Field | Meaning |
 | --- | --- |
-| `session`, `source`, `date` | The conversation, the agent it ran in and the time of the prompt. |
+| `session`, `source`, `date` | The prompt's conversation, agent and time, even with `--reply`, `--replies` or `--before`. |
 | `source_id` | The source's `id` in `recall doctor`. Use `id` on the result itself for `recall read`. |
 | `snapshot` | Anything newer than this time may be missing. With `unknown`, anything may be missing. |
 | `[hidden]` | Something that may be a secret stood here. A value that one message calls a secret is hidden in the whole conversation, and a search does not find hidden text. Recall can miss a secret, so treat all text as private. |
@@ -18,11 +20,11 @@ In `recall search`:
 | Field | Meaning |
 | --- | --- |
 | `results` | Up to five prompts from the folder, best match first. |
-| `elsewhere` | Up to five more from other folders of the same repository, such as worktrees and clones. |
-| `replies` | Up to five turns where the agent wrote the keywords, from the whole repository. Each result cites the prompt that started the turn. |
+| `elsewhere` | Up to five prompts from other folders in the repository or [the current conversation](#the-current-conversation). |
+| `replies` | Up to five turns across the search scope where the agent wrote the keywords. Each cites the prompt that started the turn. |
 | `excerpt` | The part of the prompt, or in `replies` of the agent's message, that matches best. |
 | `folder` | Where a conversation in `elsewhere` or `replies` ran, when that is not the given folder. |
-| `from` | Where the agent's message that matches starts. `recall read ID --replies --from N` shows it. Absent when that is the start. |
+| `from` | Character offset of the matching agent message. Omitted at the start. Use `recall read ID --workspace DIR --replies --from N`. |
 | `weak` | Each result matches only one of the keywords. Strong local prompts suppress weak `elsewhere` prompts. Replies qualify independently. |
 | `possible_mirror` | Another visible session has the same prompt at the same millisecond. It may be a copy or a fork. Read each citation separately. |
 
@@ -34,8 +36,6 @@ In `recall read`:
 | `truncated` | The text goes on. `--from 4000` shows the next part. |
 | `replies` | Only with `--reply` or `--replies`: how many messages the agent wrote before the next prompt, when that is more than one. `--reply` shows the last one, `--replies` all of them in order with an empty line between two. |
 | `partial` | Words may be missing or changed, because Recall read this text from a damaged transcript, a fallback source or a cass archive. `--from` cannot show more of it. |
-
-`session`, `source` and `date` always describe the prompt `ID`, also with `--reply`, `--replies` or `--before`.
 
 In `recall export`, `gaps` is the number of conversations that Recall could not read. The archive has what the index knew before.
 
@@ -66,8 +66,12 @@ change them. Match by ID across computers, never by folder or provider alone.
 
 ### Raw Codex recovery
 
-`recall snapshot codex --to DIR` creates a private directory at a new absolute
-path. Each `thread_history_N.sqlite` holds a consistent copy of one database,
+`recall snapshot codex --to DIR` copies raw history from `CODEX_HOME`
+(default `~/.codex`) to a new private directory at an absolute path.
+It bypasses search filters and leaves the index alone. Keep the copies
+private and encrypt them before upload.
+
+Each `thread_history_N.sqlite` holds a consistent copy of one database,
 including committed changes in its write-ahead log. The files can represent
 different moments. `thread_projects.sqlite` maps `threads.id` to `cwd` and
 `source` when the readable state databases agree. Missing or conflicting
@@ -77,18 +81,21 @@ The reply reports `histories` copied, `unmapped` threads and `unavailable`
 state databases. A missing, empty or damaged history fails the command. Use
 only a successful result. After interruption, check the destination for
 partial files and retry with a new path. Open the copies with SQLite.
-`recall restore` accepts Recall archives only. Raw snapshots include private
-data outside the searchable history and have no encryption or redaction.
-
-A reply from the agent can describe a change that never happened. Check the code.
+`recall restore` cannot read these snapshots. They include private data
+outside searchable history, without encryption or redaction.
 
 ## What a search covers
 
-Search reads the prompts that you typed and every message that the agent wrote after them, also progress updates. Add `--all` to include subagents and turns that no typed prompt started. It never finds the answer to a slash command, because there is no prompt to cite.
+Give `search` and `read` an absolute `--workspace DIR` without `..` components.
+The filesystem root is invalid. Search takes 1 to 12 keywords on standard input.
+It covers typed prompts and subsequent agent messages, including progress updates.
+Use `--all` for subagents and turns without a typed prompt. Slash command
+answers without a prompt to cite stay out.
 
 Recall skips a transcript of more than 1 GiB. `recall doctor` lists it as `unreadable`.
 
-A second `recall index` waits up to 10 minutes for the first one. Lookups never wait and never write.
+`index`, `import` and `restore` wait up to 10 minutes for another writer.
+Lookups never wait for that lock or write to the index.
 
 ### Repositories
 
@@ -100,7 +107,13 @@ A second `recall index` waits up to 10 minutes for the first one. Lookups never 
 
 ### The current conversation
 
-`recall search` and `recall read` also find earlier human prompts in the conversation they run in, even when that conversation ran in another folder or repository. The latest user prompt of the conversation and its parents is left out so the question does not match itself. Earlier turns before a compaction remain available as long as the index holds them. Compaction summaries are not user prompts; synthetic prompts such as delegated subagents and replayed context still need `--all`. Assistant replies stay in `replies` and are credited to the agent, never to the user.
+`search` and `read` include indexed human prompts from the current conversation
+and its parents, even before compaction or across repositories. To avoid matching
+the question itself, `search` skips each session's latest prompt. If the newest
+message is a queued follow-up, it also skips the last non-queued prompt.
+
+Compaction summaries aren't user prompts. Delegated tasks and replayed context
+need `--all`. Credit `replies` to the agent, never the user.
 
 The agent names that conversation in a variable:
 
@@ -111,7 +124,10 @@ The agent names that conversation in a variable:
 | Codex | `CODEX_THREAD_ID` |
 | Antigravity | `ANTIGRAVITY_CONVERSATION_ID` |
 
-Each variable counts only for sessions of its provider. If one agent runs inside another, both conversations count. A fork is another conversation, so its prompts stay under the usual workspace rules. An ID that is not in the index, such as that of a new subagent, changes nothing. Unset the variable to search only by workspace scope:
+Each variable selects indexed sessions of its provider. Unknown IDs have no
+effect. Nested agents can select both conversations. Other forks follow the
+usual workspace rules. Unset all applicable variables for workspace-only
+search. For Claude Code alone:
 
 ```sh
 echo 'index local' | env -u CLAUDE_CODE_SESSION_ID recall search --workspace ~/acme
@@ -126,7 +142,7 @@ An error is a JSON reply too, such as `{"v":1,"error":{"code":"invalid_input","r
 | 0 | none | The command worked, even if it found nothing. |
 | 1 | `internal` | Recall could not do its work. Standard error may say why. |
 | 2 | `invalid_input` | The command or its input is wrong. `reason` says how. |
-| 3 | `unavailable` | No such prompt in this workspace. |
+| 3 | `unavailable` | No such prompt in scope, or the Codex snapshot failed. |
 | 3 | `no_reply` | The agent said nothing there. |
 | 4 | `incomplete_index` | No history has been read yet. |
 | 5 | `invalid_archive` | The archive is damaged, empty or not an archive. |
@@ -154,12 +170,12 @@ recall index
 
 ## Archives
 
-- An archive is one checked JSONL file with everything in the index. `recall verify FILE` checks it.
-- The check finds damage, not forgery. Restore only an archive that you made, because its text becomes your history.
+- A Recall archive is one JSONL file of indexed history. [Verification](#import-and-freshness)
+  detects damage but cannot prove who wrote it. Restore only your own archives: their text becomes your history.
 - Export keeps the newest two archives. It removes an older one only when the newest has every conversation in it with at least as many messages, and never removes a damaged one.
 - Restore only fills a new index.
 - Recall reads archives from older versions. An older Recall refuses an archive from a newer one.
-- A cass archive has shortened and redacted text, so its messages are marked partial. A later `recall index` replaces a session only when the original transcript covers all of it.
+- `cass archive export` shortens and redacts text. Recall marks those messages partial. A later `recall index` replaces a session only when the original transcript covers all of it.
 
 ## Where the index lives
 

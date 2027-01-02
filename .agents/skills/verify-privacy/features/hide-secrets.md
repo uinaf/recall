@@ -2,7 +2,9 @@
 
 **Reached by:** `recall search` and `recall read`, which the installed skill tells an agent to run.
 
-**Drive:** `talk` writes a prompt that names a password, then two replies, a second prompt and a last reply that repeat it bare. `views` reads all of them through search, `read`, `--reply`, `--replies`, `--before` and `--from`, for each agent, and again from a restored archive.
+**Drive:** `talk` writes a prompt naming a password. Two replies, a second prompt
+and a final reply repeat it bare. `views` checks search, `read`, `--reply`,
+`--replies`, `--before` and `--from` for each [covered agent](../SKILL.md#scope).
 
 **Proven when:**
 
